@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>箱車ドライブ</title>
+<style>
+:root{--ink:#14202b;--paper:#fff;--line:#c9d2da;--mute:#56646f;--go:#d8372a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#a9c9e4;color:var(--ink);font:15px/1.6 system-ui,"Hiragino Sans","Yu Gothic UI",sans-serif}
+[hidden]{display:none!important}
+canvas{position:fixed;inset:0;display:block;touch-action:none}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #1b6fd0;outline-offset:2px}
+#panel{position:fixed;left:24px;top:24px;width:min(380px,calc(100vw - 32px));max-height:calc(100dvh - 48px);overflow:auto;background:var(--paper);padding:24px;border-radius:10px;box-shadow:0 12px 40px #14202b40}
+h1{font-size:24px;line-height:1.3;margin:0 0 4px}
+#panel p{margin:0 0 16px;color:var(--mute);font-size:14px}
+label{display:block;font-weight:600;margin:0 0 4px}
+input[type=text],input[type=password]{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;margin-bottom:8px}
+.check{font-weight:400;font-size:14px;display:flex;gap:8px;align-items:center;margin-bottom:16px}
+.places{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+.places button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 10px;font-size:14px}
+.places button:hover{background:#eef2f5}
+.main{width:100%;padding:12px;border:0;border-radius:6px;background:var(--go);color:#fff;font-weight:700}
+.sub{width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;background:#fff;margin-top:8px}
+#err{color:#a81c12;font-size:14px;margin:0 0 12px;white-space:pre-line}
+details{margin-top:16px;font-size:14px}summary{cursor:pointer}ol{padding-left:20px;margin:8px 0}
+#hud{position:fixed;right:20px;bottom:44px;text-align:right;color:#fff;text-shadow:0 1px 4px #000a;pointer-events:none}
+#speed{font-size:60px;line-height:1;font-weight:700;font-variant-numeric:tabular-nums}
+#pos{font-size:13px;font-variant-numeric:tabular-nums}
+#bar{position:fixed;right:16px;top:16px;display:flex;gap:8px}
+#bar button{border:0;border-radius:6px;background:#fffffff0;padding:8px 12px;font-size:14px}
+#keys{position:fixed;left:20px;bottom:44px;color:#fff;text-shadow:0 1px 4px #000a;font-size:13px;pointer-events:none}
+#msg{position:fixed;left:50%;top:72px;transform:translateX(-50%);background:#14202be0;color:#fff;padding:8px 16px;border-radius:6px;max-width:90vw}
+#credit{position:fixed;left:0;right:0;bottom:0;padding:3px 10px;background:#14202bb0;color:#fff;font-size:11px;display:flex;gap:10px}
+#credit b{font-size:14px;font-weight:500;white-space:nowrap;line-height:17px}
+#pad{display:none}
+#pad button{position:fixed;width:68px;height:68px;border:0;border-radius:50%;background:#ffffffc8;font-size:22px;touch-action:none;user-select:none;-webkit-user-select:none}
+@media (pointer:coarse){#pad{display:block}#keys{display:none}#hud{right:auto;left:16px;top:60px;bottom:auto;text-align:left}#msg{top:150px;width:max-content}#speed{font-size:44px}}
+@media (max-width:520px){#panel{left:16px;top:16px;max-height:calc(100dvh - 32px)}}
+</style></head><body>
+<div id="hud" hidden><div><span id="speed">0</span> km/h</div><div id="pos"></div></div>
+<div id="keys" hidden>W/S または ↑↓ 走る・バック　A/D または ←→ ハンドル　Space ブレーキ　Shift 加速　C 視点　R 復帰　ドラッグで見回す</div>
+<div id="bar" hidden><button id="bCam">視点</button><button id="bReset">復帰</button><button id="bPlace">場所を変える</button></div>
+<div id="pad" hidden>
+<button data-k="left" aria-label="左" style="left:16px;bottom:60px">◀</button><button data-k="right" aria-label="右" style="left:96px;bottom:60px">▶</button>
+<button data-k="up" aria-label="アクセル" style="right:16px;bottom:116px">▲</button><button data-k="down" aria-label="ブレーキ・バック" style="right:92px;bottom:60px">▼</button></div>
+<div id="msg" role="status" hidden></div>
+<div id="credit" hidden><b translate="no">Google Maps</b><span>車はこのアプリの独自モデル、それ以外の3D地図は Google Maps のデータ　<span id="attr"></span></span></div>
+<form id="panel">
+<h1>箱車ドライブ</h1><p>Google Maps の3D地図の上を、箱の車で走ります。</p>
+<div id="err" role="alert" hidden></div>
+<label for="key">Google Maps APIキー</label>
+<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
+<label class="check"><input id="save" type="checkbox" checked>このブラウザに保存する</label>
+<label for="place">スタート地点</label>
+<input id="place" type="text" autocomplete="off" placeholder="緯度, 経度 または Google Maps のURL">
+<div class="places" id="places"></div>
+<button class="main" id="go">ここから走る</button>
+<button class="sub" id="demo" type="button">キーなしでデモの街を走る</button>
+<details><summary>APIキーの取り方</summary><ol>
+<li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud</a> でプロジェクトを作り、請求先を設定する</li>
+<li><a href="https://console.cloud.google.com/apis/library/tile.googleapis.com" target="_blank" rel="noopener">Map Tiles API</a> を有効にする</li>
+<li>「認証情報」でAPIキーを作り、「APIの制限」を Map Tiles API だけにする</li></ol></details>
+</form>
+<script type="module">/*BUNDLE*/</script>
+</body></html>
