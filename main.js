@@ -13,6 +13,7 @@ const UP = V(0, 1, 0), DEG = Math.PI / 180;
 const clamp = THREE.MathUtils.clamp, ease = (k, dt) => 1 - Math.exp(-k * dt);
 
 // ---------- 描画 ----------
+const PHONE = matchMedia('(pointer:coarse)').matches; // スマホ・タブレットはメモリを控えめに使う
 const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 document.body.prepend(renderer.domElement);
@@ -87,16 +88,37 @@ class Nagoya {
     return { asset: { version: '1.1' }, geometricError: 1e5, root: { boundingVolume: { region }, geometricError: 1e5, refine: 'ADD',
       children: Object.values(WARDS).map(w => ({ boundingVolume: { region: w.region }, geometricError: 1e4, refine: 'REPLACE', content: { uri: this.photo && w.lod2 || w.lod1 } })) } };
   }
-  // 壁の写真は1枚で最大8192四方(約340MB)になるので、縮めてから使う
-  async processTileModel(scene) {
-    const jobs = [];
-    scene.traverse(o => {
-      const t = o.material?.map, k = t && 2048 / Math.max(t.image.width, t.image.height);
-      if (t && k < 1) jobs.push(createImageBitmap(t.image, { resizeWidth: t.image.width * k, resizeHeight: t.image.height * k, resizeQuality: 'medium' }).then(b => { const old = t.image; t.image = b; old.close?.(); }));
-    });
-    await Promise.all(jobs);
-  }
 }
+// 壁の写真は1枚で最大8192四方あり、展開すると約270MBになってスマホが落ちる。
+// 2048を超えるものは展開せず、縮小済みの写真(make_textures.py で作成)を代わりに読む
+const TEX = 'https://masafumi-kadoi.github.io/box-car-drive/tex/';
+function textureKey(b) { // make_textures.py の key と同じ計算
+  let h = 2166136261; const step = Math.max(1, b.length >> 10);
+  for (let i = 0; i < b.length; i += step) h = Math.imul(h ^ b[i], 16777619);
+  return `${b.length}-${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+function webpSize(b) {
+  const v = new DataView(b.buffer, b.byteOffset), kind = v.getUint8(15); // 'VP8 ' / 'VP8L' / 'VP8X' の最後の1文字
+  if (kind === 88) return Math.max(v.getUint32(24, true) & 0xffffff, v.getUint32(26, true) >>> 8) + 1;
+  if (kind === 76) { const q = v.getUint32(21, true); return Math.max(q & 16383, q >> 14 & 16383) + 1; }
+  return Math.max(v.getUint16(26, true) & 16383, v.getUint16(28, true) & 16383);
+}
+const wallPhoto = parser => ({
+  name: 'EXT_texture_webp', // 標準の読み込み処理と置き換える
+  async loadTexture(i) {
+    const { json } = parser, source = json.textures[i].extensions?.EXT_texture_webp?.source;
+    if (source === undefined) return parser.loadTextureImage(i, json.textures[i].source, parser.textureLoader);
+    const bytes = new Uint8Array(await parser.getDependency('bufferView', json.images[source].bufferView));
+    let blob = new Blob([bytes], { type: 'image/webp' });
+    if (webpSize(bytes) > 2048) blob = await fetch(TEX + textureKey(bytes) + '.webp').then(r => r.ok ? r.blob() : null, () => null);
+    const opt = { colorSpaceConversion: 'none' }, big = Math.min(webpSize(bytes), 2048);
+    if (PHONE && big > 1024) Object.assign(opt, { resizeWidth: 1024, resizeHeight: 1024, resizeQuality: 'medium' }); // 壁の写真は正方形
+    const t = new THREE.Texture(blob ? await createImageBitmap(blob, opt) : new ImageData(new Uint8ClampedArray([205, 200, 190, 255]), 1, 1));
+    t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true;
+    parser.associations.set(t, { textures: i });
+    return t;
+  },
+});
 const isLeaf = t => !t.children.length && !/\.json$/.test(t.content?.uri || '');
 class Area extends BaseRegion {
   constructor(radius, full) { super({ mask: true }); this.sphere = new THREE.Sphere(V(), radius); this.full = full; this.on = true; }
@@ -107,7 +129,7 @@ class Area extends BaseRegion {
   calculateError(tile) { return this.full || !tile.children.length || tile.children.some(c => c.children?.length) || tile.internal.hasUnrenderableContent ? 1e5 : 0; }
 }
 const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-const nearArea = new Area(350, true), farArea = new Area(2500, false);
+const nearArea = new Area(350, true), farArea = new Area(PHONE ? 1500 : 2500, false);
 const frame4 = new THREE.Matrix4();
 const terrain = new Terrain(WGS84_ELLIPSOID, renderer.capabilities.getMaxAnisotropy());
 scene.add(terrain.group);
@@ -131,16 +153,17 @@ function dress(root) {
 function openTiles(photo) {
   if (tiles && photoMode === photo) return;
   if (tiles) { scene.remove(tiles.group); tiles.dispose(); }
-  photoMode = photo; nearArea.sphere.radius = photo ? 350 : 200;
+  photoMode = photo; nearArea.sphere.radius = photo && !PHONE ? 350 : 200;
   const t = tiles = new TilesRenderer(ROOT);
   t.registerPlugin(new Nagoya(photo));
-  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false }));
+  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false, plugins: [wallPhoto] }));
   t.registerPlugin(new LoadRegionPlugin({ regions: [farArea, nearArea] }));
   t.accelerateRaycast = false; t.loadSiblings = false;
-  t.lruCache.maxBytesSize = (photo ? 1.2 : .6) * 2 ** 30; t.lruCache.minBytesSize = t.lruCache.maxBytesSize * .75;
+  t.lruCache.maxBytesSize = (PHONE ? .35 : photo ? 1.2 : .6) * 2 ** 30; t.lruCache.minBytesSize = t.lruCache.maxBytesSize * .75;
   t.setCamera(camera); t.setResolutionFromRenderer(camera, renderer);
   t.addEventListener('load-model', e => dress(e.scene));
   t.addEventListener('dispose-model', e => e.scene.traverse(o => { if (o.geometry) o.geometry.boundsTree = null; }));
+  if (PHONE) { t.downloadQueue.maxJobs = 6; t.parseQueue.maxJobs = 1; }
   scene.add(t.group); world.length = 0; world.push(t.group, terrain.near);
 }
 // 指定した緯度経度(ラジアン)を、画面の世界の原点にする。上 = +Y、北 = +Z
@@ -174,13 +197,13 @@ function updateLoading(dt) {
   load.t += dt; load.quiet += dt;
   terrain.update(load.lat, load.lon, prepare);
   const ready = terrain.ready(load.lat, load.lon);
-  if (!ready && load.t > 40) { mode = 'idle'; showPanel(true); return warn('地図データが届きません。通信環境を確認して、もう一度試してください。', $('place')); }
+  if (!ready && load.t > 40) { mode = 'idle'; store.set('boxdrive.loading', null); showPanel(true); return warn('地図データが届きません。通信環境を確認して、もう一度試してください。', $('place')); }
   // 通信が遅い時は、建物が全部そろう前でも25秒で走り始める
   if (!ready || load.quiet < .25) return;
   load.quiet = 0;
   if (load.t > 25 || nearLoaded()) {
     if (!spawn(0, 0)) return;
-    faceOpen();
+    faceOpen(); if (load.play) store.set('boxdrive.loading', null);
     if (!load.play) { mode = 'idle'; car.visible = false; }
   }
 }
@@ -351,8 +374,13 @@ for (const [n, p] of Object.entries(PLACES)) {
 }
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
 $('place').value = PLACES['名古屋駅'].join(', ');
+// 前回、写真つきの読み込み中に落ちていたら、写真なしに戻す
+if (store.get('boxdrive.loading')) {
+  store.set('boxdrive.loading', null); store.set('boxdrive.photo', '0');
+  $('err').textContent = '前回は読み込みの途中で止まったため、建物の写真をオフにしました。'; $('err').hidden = false;
+}
 const saved = store.get('boxdrive.photo');
-$('photo').checked = saved ? saved === '1' : !matchMedia('(pointer:coarse)').matches;
+$('photo').checked = saved ? saved === '1' : !PHONE;
 
 function parsePlace(s) {
   const n = '(-?\\d+(?:\\.\\d+)?)';
@@ -376,6 +404,7 @@ $('panel').onsubmit = e => {
   if (!p) return warn('スタート地点は「35.1709, 136.8838」の形か、座標入りの Google Maps のURLで入力してください。短縮URLは使えません。', $('place'));
   if (!inCity(p)) return warn('名古屋市の外です。市内の地点を入力してください。', $('place'));
   store.set('boxdrive.photo', $('photo').checked ? '1' : '0');
+  store.set('boxdrive.loading', $('photo').checked ? '1' : null);
   showPanel(false); open(...p, $('photo').checked, true);
 };
 $('bPlace').onclick = () => showPanel(true);

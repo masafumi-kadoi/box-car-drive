@@ -24,4 +24,6 @@ W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ�
 - `npm install` のあと `npm run build` で `dist/index.html` を作る
 - `npm test` は、本物のデータを読み込んで走行を確かめる(初回は `npx playwright install chromium`)
 - `node update-wards.mjs` で、建物データの場所の一覧 `wards.json` を更新する
+- `python3 make_textures.py フォルダ` で、大きすぎる壁の写真を縮める(スマホのメモリ不足を防ぐため)
+- `./publish.sh [写真のフォルダ]` で、公開ページ(`gh-pages` ブランチ)に反映する
 - `main.js` が本体、`terrain.js` が地面、`index.src.html` が画面

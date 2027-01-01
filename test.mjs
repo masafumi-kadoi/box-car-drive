@@ -1,12 +1,16 @@
-// 本物の PLATEAU と地理院タイルを読み込んで走らせる(要インターネット)。node test.mjs [drive|places]
+// 本物の PLATEAU と地理院タイルを読み込んで走らせる(要インターネット)。node test.mjs [drive|phone|places]
 import { createRequire } from 'module'; import assert from 'assert/strict'; import path from 'path';
-const { chromium } = createRequire(import.meta.url)('playwright'), proxy = process.env.HTTPS_PROXY;
+const pw = createRequire(import.meta.url)('playwright'), proxy = process.env.HTTPS_PROXY;
 const only = process.argv[2], errors = [];
-const b = await chromium.launch({ proxy: proxy ? { server: proxy } : undefined, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const kind = process.argv[3] || 'chromium';
+const b = await pw[kind].launch({ proxy: proxy ? { server: proxy } : undefined, args: kind !== 'chromium' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const open = async o => {
   const p = await b.newPage(o); p.bytes = 0;
   p.on('pageerror', e => errors.push(e.stack)); p.on('console', m => m.type() === 'error' && !/\/xyz\/dem5a/.test(m.location().url) && errors.push(m.text() + m.location().url)); // 詳しい標高がない区画の404は想定内
   p.on('requestfinished', async r => { p.bytes += (await r.sizes().catch(() => null))?.responseBodySize || 0; });
+  await p.addInitScript(() => { // 大きな画像を展開していないかを記録する
+    const f = createImageBitmap; window.__big = 0; window.createImageBitmap = async (...a) => { const r = await f(...a); window.__big = Math.max(window.__big, r.width, r.height); return r; };
+  });
   await p.goto('file://' + path.resolve('.tmp/test.html')); return p;
 };
 const ready = p => p.waitForFunction(() => __t.mode === 'drive', null, { timeout: 45000 });
@@ -44,6 +48,18 @@ async function drive() {
   const q = await p.evaluate(() => { const d = __t.drive; d.pos.set(-1500, 50, 1500); const A = { ...__t.locate() }; __t.rebase(); const B = { ...__t.locate() }; return Math.hypot(A.lat - B.lat, A.lon - B.lon) * 6.4e6; });
   assert(q < .1, '原点の置き直しで位置が飛ばない'); await p.close();
 }
+// 写真つきをスマホで。iPhone と同じ系統の webkit でも動かせる: node test.mjs phone webkit
+async function phone() {
+  const p = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  for (const i of [1, 2]) {
+    const t = Date.now(); await p.tap(`#places button:nth-child(${i})`); await p.check('#photo'); await p.tap('#go'); await ready(p); await run(p, ['up'], 2);
+    const r = await p.evaluate(() => { let n = 0; __t.tiles.forEachLoadedModel(s => s.traverse(o => { if (o.material?.map?.image.width > 1) n++; })); return { 最大画像: __big, 写真つき: n, 使用MB: Math.round(__t.tiles.lruCache.resourceTracker.getTotalBytes() / 1e6), v: __t.drive.speed }; });
+    console.log('スマホ写真つき', i, r, ((Date.now() - t) / 1000).toFixed(1) + '秒'); await p.waitForTimeout(300); await p.screenshot({ path: `.tmp/ph${i}.png` });
+    assert(r.最大画像 <= 2048 && r.写真つき > 0 && r.v > 1); await p.tap('#bPlace');
+  }
+  await p.tap('#go'); await p.reload(); assert(!await p.isChecked('#photo') && /オフにしました/.test(await p.textContent('#err')), '途中で落ちたら写真なしに戻る');
+  await p.close();
+}
 async function places() {
   const p = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
   assert(!await p.isChecked('#photo'), 'スマホは軽い表示が初期値');
@@ -56,5 +72,6 @@ async function places() {
   }
   await p.close();
 }
-try { if (only !== 'places') await drive(); if (only !== 'drive') await places(); } finally { await b.close(); if (errors.length) console.log(errors.slice(0, 5)); }
+const all = { drive, phone, places };
+try { for (const k in all) if (!only || only === k) await all[k](); } finally { await b.close(); if (errors.length) console.log(errors.slice(0, 5)); }
 assert.equal(errors.length, 0); console.log('OK');
