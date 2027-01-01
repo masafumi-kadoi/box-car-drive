@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { TilesRenderer } from '3d-tiles-renderer';
-import { GLTFExtensionsPlugin, ReorientationPlugin } from '3d-tiles-renderer/plugins';
-import { GoogleCloudAuthPlugin } from '3d-tiles-renderer/core/plugins';
+import { TilesRenderer, WGS84_ELLIPSOID, OBJECT_FRAME } from '3d-tiles-renderer';
+import { GLTFExtensionsPlugin, LoadRegionPlugin, BaseRegion } from '3d-tiles-renderer/plugins';
+import { FAILED } from '3d-tiles-renderer/core';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { Terrain } from './terrain.js';
+import WARDS from './wards.json';
 
 const $ = id => document.getElementById(id);
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -18,7 +19,7 @@ document.body.prepend(renderer.domElement);
 const SKY = 0xa9c9e4;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 1500, 9000);
+scene.fog = new THREE.Fog(SKY, 900, 2600);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 2.2));
 const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(3, 6, -2); scene.add(sun);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 60000);
@@ -63,134 +64,147 @@ function lazyRaycast(raycaster, hits) {
 const prepare = root => root.traverse(o => { if (o.isMesh) o.raycast = lazyRaycast; });
 const ray = new THREE.Raycaster(); ray.firstHitOnly = true;
 const nrm = new THREE.Matrix3();
-let world = null; // 今走っている地形
+const world = []; // 当たり判定の対象(建物と足元の地面)
 function cast(origin, dir, far) {
-  if (!world) return null;
   ray.set(origin, dir); ray.near = 0; ray.far = far;
-  const h = ray.intersectObject(world, true)[0];
+  const h = ray.intersectObjects(world, true)[0];
   if (!h) return null;
   const normal = h.face.normal.clone().applyMatrix3(nrm.getNormalMatrix(h.object.matrixWorld)).normalize();
-  return { point: h.point, distance: h.distance, normal };
+  return { point: h.point, distance: h.distance, normal, ground: !!h.object.userData.ground };
 }
 const DOWN = V(0, -1, 0);
 const groundAt = (x, z, fromY, far) => cast(V(x, fromY, z), DOWN, far);
 
-// ---------- デモの街 ----------
-function buildTown() {
-  const g = new THREE.Group(), N = 14, P = 60;
-  const hill = (x, z) => 9 * Math.sin(x / 190) * Math.sin(z / 230);
-  const ground = new THREE.PlaneGeometry(2400, 2400, 240, 240).rotateX(-Math.PI / 2);
-  const pos = ground.attributes.position, col = new Float32Array(pos.count * 3), c = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) pos.setY(i, hill(pos.getX(i), pos.getZ(i)));
-  const flat = ground.toNonIndexed(), fp = flat.attributes.position, fc = new Float32Array(fp.count * 3);
-  for (let i = 0; i < fp.count; i += 3) {
-    const x = (fp.getX(i) + fp.getX(i + 1) + fp.getX(i + 2)) / 3, z = (fp.getZ(i) + fp.getZ(i + 1) + fp.getZ(i + 2)) / 3;
-    const near = v => Math.abs(v - Math.round(v / P) * P) < 10;
-    const inCity = Math.abs(x) < N / 2 * P + 10 && Math.abs(z) < N / 2 * P + 10;
-    c.set(inCity ? (near(x) || near(z) ? 0x5d646b : 0xb9bcb6) : 0x86a870);
-    for (let k = 0; k < 3; k++) c.toArray(fc, (i + k) * 3);
-  }
-  flat.setAttribute('color', new THREE.BufferAttribute(fc, 3)); flat.computeVertexNormals();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  g.add(new THREE.Mesh(flat, mat));
-  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-  const list = [], tones = [0xd9d3c7, 0xa9b4bd, 0xc7a58d, 0x8796a3, 0xe6e4de];
-  for (let i = -N / 2; i < N / 2; i++) for (let j = -N / 2; j < N / 2; j++) {
-    if (rnd() < .12) continue;
-    const x = (i + .5) * P, z = (j + .5) * P, h = 10 + rnd() ** 3 * 90;
-    const b = new THREE.BoxGeometry(22 + rnd() * 12, h + 12, 22 + rnd() * 12);
-    b.translate(x, hill(x, z) + h / 2 - 6, z);
-    c.set(tones[rnd() * tones.length | 0]);
-    b.setAttribute('color', new THREE.BufferAttribute(new Float32Array(b.attributes.position.count * 3).map((_, k) => [c.r, c.g, c.b][k % 3]), 3));
-    list.push(b);
-  }
-  g.add(new THREE.Mesh(mergeGeometries(list), mat));
-  prepare(g); return g;
-}
-
-// ---------- Google 3D地図 ----------
-const ROOT = 'https://tile.googleapis.com/v1/3dtiles/root.json';
-class GoogleAuth extends GoogleCloudAuthPlugin {
-  // 最初の1回だけ自前で取得し、Googleのエラー文をそのまま受け取る
+// ---------- 名古屋の街 ----------
+// 建物: 国土交通省 PLATEAU の3D都市モデル。全16区を1つにまとめ、車の近くだけ細かく読む
+const ROOT = 'https://app.invalid/nagoya.json';
+class Nagoya {
+  constructor(photo) { this.photo = photo; }
   async fetchData(url, options) {
-    if (this.auth.sessionToken) return super.fetchData(url, options);
-    const res = await fetch(`${ROOT}?key=${encodeURIComponent(this.apiToken)}`, options);
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error?.message || `HTTP ${res.status}`);
-    this.auth.sessionToken = JSON.stringify(json).match(/[?&]session=([^"&]+)/)?.[1] ?? null;
-    return json;
+    if (url !== ROOT) return fetch(url, options);
+    const r = Object.values(WARDS).map(w => w.region), pick = (i, f) => f(...r.map(v => v[i]));
+    const region = [pick(0, Math.min), pick(1, Math.min), pick(2, Math.max), pick(3, Math.max), pick(4, Math.min), pick(5, Math.max)];
+    return { asset: { version: '1.1' }, geometricError: 1e5, root: { boundingVolume: { region }, geometricError: 1e5, refine: 'ADD',
+      children: Object.values(WARDS).map(w => ({ boundingVolume: { region: w.region }, geometricError: 1e4, refine: 'REPLACE', content: { uri: this.photo && w.lod2 || w.lod1 } })) } };
   }
+  // 壁の写真は1枚で最大8192四方(約340MB)になるので、縮めてから使う
+  async processTileModel(scene) {
+    const jobs = [];
+    scene.traverse(o => {
+      const t = o.material?.map, k = t && 2048 / Math.max(t.image.width, t.image.height);
+      if (t && k < 1) jobs.push(createImageBitmap(t.image, { resizeWidth: t.image.width * k, resizeHeight: t.image.height * k, resizeQuality: 'medium' }).then(b => { const old = t.image; t.image = b; old.close?.(); }));
+    });
+    await Promise.all(jobs);
+  }
+}
+const isLeaf = t => !t.children.length && !/\.json$/.test(t.content?.uri || '');
+class Area extends BaseRegion {
+  constructor(radius, full) { super({ mask: true }); this.sphere = new THREE.Sphere(V(), radius); this.full = full; this.on = true; }
+  // 末端のタイル(全部の建物が入った重いもの)は、近くの範囲に入った時だけ対象にする
+  intersectsTile(volume, tile) { return this.on && (this.full || !isLeaf(tile)) && volume.intersectsSphere(this.sphere); }
+  calculateDistance(volume) { return volume.distanceToPoint(this.sphere.center); }
+  // 遠くは大きな建物だけの粗いタイルで止め、近くは全部の建物まで読む
+  calculateError(tile) { return this.full || !tile.children.length || tile.children.some(c => c.children?.length) || tile.internal.hasUnrenderableContent ? 1e5 : 0; }
 }
 const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-let tiles = null, orient = null, town = null, startedAt = 0;
+const nearArea = new Area(350, true), farArea = new Area(2500, false);
+const frame4 = new THREE.Matrix4();
+const terrain = new Terrain(WGS84_ELLIPSOID, renderer.capabilities.getMaxAnisotropy());
+scene.add(terrain.group);
+let tiles = null, load = null, photoMode = null;
 
-function clearWorld() {
-  if (tiles) { scene.remove(tiles.group); tiles.dispose(); tiles = orient = null; }
-  if (town) scene.remove(town);
-  world = null; mode = 'idle'; car.visible = false; drive = newDrive();
-}
-function openTown() {
-  clearWorld();
-  town ??= buildTown(); scene.add(town); town.updateMatrixWorld(true); world = town;
-  $('credit').hidden = true;
-}
-function openGoogle(key, lat, lon) {
-  clearWorld();
-  const t = tiles = new TilesRenderer(ROOT);
-  t.registerPlugin(new GoogleAuth({ apiToken: key }));
-  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false }));
-  t.registerPlugin(orient = new ReorientationPlugin({ lat: lat * DEG, lon: lon * DEG }));
-  t.accelerateRaycast = false; // Googleのタイルは外接箱が不正確なため、メッシュを直接調べる
-  t.errorTarget = 14;
-  t.setCamera(camera); t.setResolutionFromRenderer(camera, renderer);
-  t.addEventListener('load-model', e => prepare(e.scene));
-  t.addEventListener('dispose-model', e => e.scene.traverse(o => { if (o.geometry) o.geometry.boundsTree = null; }));
-  t.addEventListener('load-error', e => {
-    if (t !== tiles) return;
-    if (!e.tile) return fail(e.error);
-    if (performance.now() - startedAt > 2.9 * 3600e3) say('地図の接続が3時間で切れました。「場所を変える」から開き直してください。');
+// 壁の色を建物ごとに少し変える
+const TONES = [0xe2ded6, 0xcfd3d6, 0xd8cbbb, 0xbcc3c9, 0xe9e6df, 0xc9bfb4].map(c => new THREE.Color(c));
+function dress(root) {
+  prepare(root);
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const map = o.material.map, id = o.geometry.attributes._batchid, n = o.geometry.attributes.position.count;
+    o.material.dispose();
+    if (map) { o.material = new THREE.MeshBasicMaterial({ map }); return; }
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) TONES[id ? id.getX(i) * 7 % TONES.length : 0].toArray(col, i * 3);
+    o.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    o.material = new THREE.MeshLambertMaterial({ vertexColors: true });
   });
-  scene.add(t.group); world = t.group; startedAt = performance.now();
-  mode = 'loading'; load = { stage: 0, t: 0, quiet: 0, ground: null };
-  camera.position.set(0, 9500, 0); camera.up.set(0, 0, 1); camera.lookAt(0, 0, 0);
-  $('credit').hidden = false; say('3D地図を読み込んでいます…');
 }
-function fail(error) {
-  clearWorld(); openTown(); showPanel(true);
-  const m = String(error?.message || error);
-  const hint = /not valid/i.test(m) ? 'APIキーが正しくありません。貼り付けた文字を確認してください。'
-    : /billing/i.test(m) ? 'Google Cloud の請求先設定が必要です。'
-    : /disabled|has not been used|blocked|denied|referer/i.test(m) ? 'このキーでは Map Tiles API を使えません。APIの有効化と、キーの制限を確認してください。'
-    : /quota|exceeded/i.test(m) ? '利用上限に達しました。時間をおいて試してください。'
-    : '3D地図を開けませんでした。';
-  $('err').textContent = `${hint}\n(${m})`; $('err').hidden = false;
+function openTiles(photo) {
+  if (tiles && photoMode === photo) return;
+  if (tiles) { scene.remove(tiles.group); tiles.dispose(); }
+  photoMode = photo; nearArea.sphere.radius = photo ? 350 : 200;
+  const t = tiles = new TilesRenderer(ROOT);
+  t.registerPlugin(new Nagoya(photo));
+  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false }));
+  t.registerPlugin(new LoadRegionPlugin({ regions: [farArea, nearArea] }));
+  t.accelerateRaycast = false; t.loadSiblings = false;
+  t.lruCache.maxBytesSize = (photo ? 1.2 : .6) * 2 ** 30; t.lruCache.minBytesSize = t.lruCache.maxBytesSize * .75;
+  t.setCamera(camera); t.setResolutionFromRenderer(camera, renderer);
+  t.addEventListener('load-model', e => dress(e.scene));
+  t.addEventListener('dispose-model', e => e.scene.traverse(o => { if (o.geometry) o.geometry.boundsTree = null; }));
+  scene.add(t.group); world.length = 0; world.push(t.group, terrain.near);
 }
-
-// 上空から段階的に近づき、地面の位置が決まったら車を置く
-let load = null;
-const ALT = [1500, 300, 90];
+// 指定した緯度経度(ラジアン)を、画面の世界の原点にする。上 = +Y、北 = +Z
+function setOrigin(lat, lon) {
+  const g = tiles.group;
+  WGS84_ELLIPSOID.getObjectFrame(lat, lon, 0, 0, 0, 0, frame4, OBJECT_FRAME);
+  frame4.invert().decompose(g.position, g.quaternion, g.scale); g.updateMatrixWorld(true);
+  terrain.group.matrix.copy(g.matrixWorld); terrain.group.updateMatrixWorld(true);
+}
+function open(lat, lon, photo, play) {
+  const heading = drive.heading;
+  drive = newDrive(); drive.heading = heading; car.visible = false;
+  nearArea.on = play; // 最初の画面の背景は、通信量を抑えるため大きな建物だけ
+  openTiles(photo); setOrigin(lat * DEG, lon * DEG);
+  load = { lat: lat * DEG, lon: lon * DEG, t: 0, quiet: 0, play }; // quiet = 前回の確認からの秒数
+  mode = 'loading';
+  camera.up.set(0, 0, 1); camera.position.set(0, 800, 0); camera.lookAt(0, 0, 0);
+  if (play) say('名古屋の街を読み込んでいます…');
+}
+// 車の近くの建物がすべて届いたか
+function nearLoaded() {
+  const done = t => {
+    const volume = t.engineData?.boundingVolume;
+    if (!volume) return false;
+    if (!nearArea.intersectsTile(volume, t) || t.internal.loadingState === FAILED) return true;
+    return isLeaf(t) ? tiles.activeTiles.has(t) : t.children.length > 0 && t.children.every(done);
+  };
+  return !!tiles.root && done(tiles.root);
+}
 function updateLoading(dt) {
-  const s = tiles.stats, busy = s.downloading + s.parsing + (s.queued || 0) > 0;
-  load.t += dt; load.quiet = busy ? 0 : load.quiet + dt;
-  if (load.t > 30 && !load.ground) return fail(new Error('地図データが届きません。通信環境かスタート地点を確認してください。'));
-  if (!(load.quiet > .5 || (load.t > 10 && load.ground))) return;
-  const g = groundAt(0, 0, 9400, 12000);
-  if (!g) return;
-  load.ground = g.point.y;
-  if (load.stage < ALT.length) {
-    camera.position.set(0, load.ground + ALT[load.stage], 0); load.stage++; load.t = load.quiet = 0;
-  } else spawn(0, 0);
+  load.t += dt; load.quiet += dt;
+  terrain.update(load.lat, load.lon, prepare);
+  const ready = terrain.ready(load.lat, load.lon);
+  if (!ready && load.t > 40) { mode = 'idle'; showPanel(true); return warn('地図データが届きません。通信環境を確認して、もう一度試してください。', $('place')); }
+  // 通信が遅い時は、建物が全部そろう前でも25秒で走り始める
+  if (!ready || load.quiet < .25) return;
+  load.quiet = 0;
+  if (load.t > 25 || nearLoaded()) {
+    if (!spawn(0, 0)) return;
+    faceOpen();
+    if (!load.play) { mode = 'idle'; car.visible = false; }
+  }
 }
-// 屋根ではなく道路に置くため、周囲でいちばん低い面を選ぶ
+// 建物の上や中を避けて、空が見える地面のうち近い所に車を置く
+function faceOpen() { // いちばん見通しのよい方を向く
+  let best = -1;
+  const o = drive.pos.clone().addScaledVector(UP, 1.2);
+  for (let i = 0; i < 36; i++) {
+    const a = i * Math.PI / 18, ahead = cast(o, fwdOf(a), 200)?.distance ?? 200, back = cast(o, fwdOf(a + Math.PI), 12)?.distance ?? 12;
+    if (ahead + back * 8 > best) { best = ahead + back * 8; drive.heading = a; }
+  }
+  car.quaternion.setFromAxisAngle(UP, -drive.heading);
+}
 function spawn(cx, cz) {
   let best = null;
-  for (const r of [0, 6, 12]) for (let i = 0; i < (r ? 8 : 1); i++) {
-    const a = i * Math.PI / 4, h = groundAt(cx + r * Math.cos(a), cz + r * Math.sin(a), 9400, 12000);
-    if (h && h.normal.y > .7 && (!best || h.point.y < best.y - 1.5)) best = h.point;
+  for (let r = 0; r <= 120 && !best; r += 6) for (let i = 0, n = r ? 12 : 1; i < n && !best; i++) {
+    const a = i / n * Math.PI * 2, x = cx + r * Math.cos(a), z = cz + r * Math.sin(a);
+    const h = [[0, 0], [4, 4], [4, -4], [-4, 4], [-4, -4]].map(([p, q]) => groundAt(x + p, z + q, 2000, 4000));
+    if (h.every(v => v?.ground)) best = h[0].point;
   }
+  best ??= cast(V(cx, 2000, cz), DOWN, 4000)?.point;
   if (!best) return false;
   const heading = drive.heading;
-  drive = newDrive(); drive.heading = heading; drive.pos.copy(best); drive.pos.y += 1;
+  drive = newDrive(); drive.heading = heading; drive.pos.copy(best); drive.pos.y += .5;
   mode = 'drive'; car.visible = true; car.quaternion.setFromAxisAngle(UP, -heading);
   camera.up.copy(UP); snapCam = true; say(''); return true;
 }
@@ -300,8 +314,15 @@ function poseCamera(dt) {
     const head = d.pos.clone().addScaledVector(UP, 1.9);
     const r = Math.hypot(c.back, c.up), p = clamp(Math.atan2(c.up, c.back) + look.pitch, .03, 1.45);
     const dir = f.multiplyScalar(-Math.cos(p)); dir.y = Math.sin(p);
-    const h = cast(head, dir, r + .6); // 建物の中にカメラを入れない
-    const want = head.clone().addScaledVector(dir, h ? Math.max(1.5, h.distance - .6) : r);
+    // 建物の中にカメラを入れない。すぐ後ろが壁なら、見下ろす角度へ上げる
+    let dist = 0, back = null;
+    for (const q of [p, p + .45, p + .9]) {
+      const e = dir.clone().multiplyScalar(Math.cos(q) / Math.cos(p)); e.y = Math.sin(q);
+      const free = Math.min(r, (cast(head, e, r + .6)?.distance ?? 1e9) - .6);
+      if (free > dist) { dist = free; back = e; }
+      if (dist > r * .6) break;
+    }
+    const want = head.clone().addScaledVector(back ?? dir, Math.max(1.5, dist));
     if (snapCam) camera.position.copy(want); else camera.position.lerp(want, ease(14, dt));
     camera.lookAt(head);
   }
@@ -315,30 +336,32 @@ function locate() {
   return tiles.ellipsoid.getPositionToCartographic(p, carto);
 }
 function rebase() {
-  if (!tiles || Math.hypot(drive.pos.x, drive.pos.z) < 2000) return;
+  if (Math.hypot(drive.pos.x, drive.pos.z) < 2000) return;
   const { lat, lon, height } = locate();
-  orient.transformLatLonHeightToOrigin(lat, lon, 0); tiles.group.updateMatrixWorld(true);
+  setOrigin(lat, lon);
   const shift = V(0, height, 0).sub(drive.pos);
   drive.pos.add(shift); camera.position.add(shift);
 }
 
 // ---------- 画面 ----------
-const PLACES = { '渋谷': [35.65952, 139.70056], '東京タワー': [35.65762, 139.74555], '大阪 道頓堀': [34.66925, 135.50125], 'ニューヨーク': [40.758, -73.9855], 'パリ': [48.87285, 2.29830], 'サンフランシスコ': [37.80205, -122.41880] };
+const PLACES = { '名古屋駅': [35.17085, 136.88375], '栄': [35.17005, 136.90850], '名古屋城': [35.18180, 136.89990], '大須': [35.15925, 136.90330], '熱田神宮': [35.12550, 136.90610], '名古屋港': [35.09850, 136.88280], 'バンテリンドーム': [35.18450, 136.94640], '東山公園': [35.15780, 136.97270] };
 for (const [n, p] of Object.entries(PLACES)) {
   const b = document.createElement('button'); b.type = 'button'; b.textContent = n;
   b.onclick = () => { $('place').value = p.join(', '); }; $('places').append(b);
 }
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
-$('key').value = store.get('boxdrive.key') || '';
-$('place').value = store.get('boxdrive.place') || PLACES['渋谷'].join(', ');
+$('place').value = PLACES['名古屋駅'].join(', ');
+const saved = store.get('boxdrive.photo');
+$('photo').checked = saved ? saved === '1' : !matchMedia('(pointer:coarse)').matches;
 
 function parsePlace(s) {
   const n = '(-?\\d+(?:\\.\\d+)?)';
   const m = s.match(new RegExp(`!3d${n}!4d${n}`)) || s.match(new RegExp(`@${n},${n}`)) || s.match(new RegExp(`[?&](?:q|ll|query)=${n}(?:,|%2C)\\s*${n}`)) || s.match(new RegExp(`^\\s*${n}\\s*[,、\\s]\\s*${n}\\s*$`));
   if (!m) return null;
   const lat = +m[1], lon = +m[2];
-  return Math.abs(lat) <= 85 && Math.abs(lon) <= 180 ? [lat, lon] : null;
+  return [lat, lon];
 }
+const inCity = ([lat, lon]) => Object.values(WARDS).some(({ region: r }) => lon * DEG > r[0] && lat * DEG > r[1] && lon * DEG < r[2] && lat * DEG < r[3]);
 function say(t) { $('msg').textContent = t; $('msg').hidden = !t; }
 function showPanel(on) {
   $('panel').hidden = !on;
@@ -349,13 +372,12 @@ function showPanel(on) {
 const warn = (t, el) => { $('err').textContent = t; $('err').hidden = false; el.focus(); };
 $('panel').onsubmit = e => {
   e.preventDefault(); $('err').hidden = true;
-  const key = $('key').value.trim(), p = parsePlace($('place').value);
-  if (!key) return warn('APIキーを入力してください。キーがなければデモの街を走れます。', $('key'));
-  if (!p) return warn('スタート地点は「35.6595, 139.7005」の形か、座標入りの Google Maps のURLで入力してください。短縮URLは使えません。', $('place'));
-  store.set('boxdrive.key', $('save').checked ? key : null); store.set('boxdrive.place', $('place').value);
-  showPanel(false); openGoogle(key, ...p);
+  const p = parsePlace($('place').value);
+  if (!p) return warn('スタート地点は「35.1709, 136.8838」の形か、座標入りの Google Maps のURLで入力してください。短縮URLは使えません。', $('place'));
+  if (!inCity(p)) return warn('名古屋市の外です。市内の地点を入力してください。', $('place'));
+  store.set('boxdrive.photo', $('photo').checked ? '1' : '0');
+  showPanel(false); open(...p, $('photo').checked, true);
 };
-$('demo').onclick = () => { $('err').hidden = true; showPanel(false); openTown(); spawn(0, 0); };
 $('bPlace').onclick = () => showPanel(true);
 const reset = () => { if (mode === 'drive') spawn(drive.pos.x, drive.pos.z); };
 const nextCam = () => { cam = (cam + 1) % CAMS.length; snapCam = true; };
@@ -385,10 +407,7 @@ let hudT = 0;
 function hud(dt) {
   if ((hudT += dt) < .15) return; hudT = 0;
   $('speed').textContent = Math.round(Math.abs(drive.speed) * 3.6);
-  if (tiles) {
-    if (mode === 'drive') { const { lat, lon } = locate(); $('pos').textContent = `${(lat / DEG).toFixed(5)}, ${(lon / DEG).toFixed(5)}`; }
-    $('attr').textContent = tiles.getAttributions([]).filter(a => a.type === 'string').map(a => a.value).join('; ');
-  } else $('pos').textContent = 'デモの街';
+  if (mode === 'drive') { const { lat, lon } = locate(); $('pos').textContent = `${(lat / DEG).toFixed(5)}, ${(lon / DEG).toFixed(5)}`; }
 }
 
 const STEP = 1 / 60;
@@ -399,15 +418,17 @@ function frame(now) {
   if (mode === 'drive') {
     if ($('panel').hidden) { acc += dt; while (acc >= STEP) { step(STEP); acc -= STEP; } }
     rebase(); poseCar(dt); poseCamera(dt);
+    const { lat, lon } = locate(); terrain.update(lat, lon, prepare);
   } else if (mode === 'idle') {
     orbit += dt * .03; camera.up.copy(UP);
-    camera.position.set(Math.sin(orbit) * 420, 190, Math.cos(orbit) * 420); camera.lookAt(0, 10, 0);
+    camera.position.set(Math.sin(orbit) * 420, drive.pos.y + 260, Math.cos(orbit) * 420); camera.lookAt(0, drive.pos.y + 40, 0);
   }
   camera.updateMatrixWorld();
-  tiles?.update();
+  for (const a of [nearArea, farArea]) a.sphere.center.copy(mode === 'drive' ? drive.pos : V(0, 60, 0)).applyMatrix4(tiles.group.matrixWorldInverse);
+  tiles.update();
   hud(dt);
   renderer.render(scene, camera);
 }
 addEventListener('resize', resize); resize();
-openTown(); renderer.setAnimationLoop(frame);
+open(...PLACES['名古屋駅'], $('photo').checked, false); renderer.setAnimationLoop(frame);
 /*TEST*/
