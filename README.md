@@ -1,16 +1,21 @@
-# 箱車ドライブ 名古屋
+# 箱車ドライブ
 
-名古屋市の3D都市モデルの中を、箱の車で走るブラウザアプリ。データもアプリも無料で、登録やAPIキーは不要。
+3D地図の中を、箱の車で走るブラウザアプリ。地図は2種類から選べる。
+
+- **Googleの3D地図**: Photorealistic 3D Tiles(Map Tiles API)。APIキーが必要で、無料枠の中だけで使う作りにしている
+- **名古屋市データ**: 無料の公開データ。キーは不要。Googleの地図が使えない時は、自動でこちらに切り替わる
 
 ## 使い方
 
-`dist/index.html` をブラウザで開き、スタート地点を選ぶ。建物データが大きいので、Wi-Fi での利用をすすめる。
+<https://masafumi-kadoi.github.io/box-car-drive/> を開き、地図とスタート地点を選ぶ。通信量が多いので、Wi-Fi での利用をすすめる。
+
+APIキーの作り方と、課金を防ぐ設定は [docs/google-setup.md](docs/google-setup.md) を参照。キーは画面の入力欄に入れる。コードには書かない。
 
 ## 操作
 
 W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ、Shift 加速、C 視点、R 復帰、ドラッグで見回す。スマホは画面のボタン。
 
-## 使っているデータ
+## 名古屋市データの内容
 
 | 内容 | 提供元 | 備考 |
 |---|---|---|
@@ -26,4 +31,5 @@ W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ�
 - `node update-wards.mjs` で、建物データの場所の一覧 `wards.json` を更新する
 - `python3 make_textures.py フォルダ` で、大きすぎる壁の写真を縮める(スマホのメモリ不足を防ぐため)
 - `./publish.sh [写真のフォルダ]` で、公開ページ(`gh-pages` ブランチ)に反映する
-- `main.js` が本体、`terrain.js` が地面、`index.src.html` が画面
+- `npm test` は Google には接続せず、模擬の応答で確かめる
+- `main.js` が本体、`google.js` が Google の接続と回数管理、`terrain.js` が地面、`index.src.html` が画面

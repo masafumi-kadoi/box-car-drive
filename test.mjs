@@ -1,6 +1,6 @@
-// 本物の PLATEAU と地理院タイルを読み込んで走らせる(要インターネット)。node test.mjs [drive|phone|places]
+// 本物の PLATEAU と地理院タイルを読み込んで走らせる(要インターネット)。node test.mjs [drive|phone|google|places] [chromium|webkit]
 import { createRequire } from 'module'; import assert from 'assert/strict'; import path from 'path';
-const pw = createRequire(import.meta.url)('playwright'), proxy = process.env.HTTPS_PROXY;
+const require = createRequire(import.meta.url), pw = require('playwright'), proxy = process.env.HTTPS_PROXY;
 const only = process.argv[2], errors = [];
 const kind = process.argv[3] || 'chromium';
 const b = await pw[kind].launch({ proxy: proxy ? { server: proxy } : undefined, args: kind !== 'chromium' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -20,7 +20,7 @@ const run = (p, keys, sec) => p.evaluate(([keys, sec]) => { for (const k in __t.
 async function drive() {
   const p = await open({ viewport: { width: 1000, height: 620 } });
   assert.deepEqual(await p.evaluate(() => [__t.parsePlace('35.1, 136.9'), __t.parsePlace('https://www.google.com/maps/@35.17,136.9,17z'), __t.parsePlace('abc')]), [[35.1, 136.9], [35.17, 136.9], null]);
-  await p.fill('#place', '35.6595, 139.7005'); await p.click('#go'); assert.match(await p.textContent('#err'), /名古屋市の外/);
+  await p.check('#mapN'); await p.fill('#place', '35.6595, 139.7005'); await p.click('#go'); assert.match(await p.textContent('#err'), /名古屋市の外/);
   await p.fill('#place', '35.17005, 136.90850'); await p.check('#photo'); const t = Date.now(); await p.click('#go'); await ready(p);
   console.log('栄 読み込み', ((Date.now() - t) / 1000).toFixed(1) + '秒', (p.bytes / 1e6).toFixed(0) + 'MB');
   await p.evaluate(() => __t.input.up = false); await p.waitForTimeout(800); await p.screenshot({ path: '.tmp/sakae.png' });
@@ -50,7 +50,7 @@ async function drive() {
 }
 // 写真つきをスマホで。iPhone と同じ系統の webkit でも動かせる: node test.mjs phone webkit
 async function phone() {
-  const p = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  const p = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true }); await p.check('#mapN');
   for (const i of [1, 2]) {
     const t = Date.now(); await p.tap(`#places button:nth-child(${i})`); await p.check('#photo'); await p.tap('#go'); await ready(p); await run(p, ['up'], 2);
     const r = await p.evaluate(() => { let n = 0; __t.tiles.forEachLoadedModel(s => s.traverse(o => { if (o.material?.map?.image.width > 1) n++; })); return { 最大画像: __big, 写真つき: n, 使用MB: Math.round(__t.tiles.lruCache.resourceTracker.getTotalBytes() / 1e6), v: __t.drive.speed }; });
@@ -60,10 +60,68 @@ async function phone() {
   await p.tap('#go'); await p.reload(); assert(!await p.isChecked('#photo') && /オフにしました/.test(await p.textContent('#err')), '途中で落ちたら写真なしに戻る');
   await p.close();
 }
+// Googleの応答の模擬。渋谷の緯度経度の接平面に、幅広い地面と正面(北40m)の壁を作る。座標は地球中心
+const D = Math.PI / 180, lat = 35.65952 * D, lon = 139.70056 * D, a = 6378137, e2 = 0.00669437999014;
+const sl = Math.sin(lat), cl = Math.cos(lat), so = Math.sin(lon), co = Math.cos(lon), N = a / Math.sqrt(1 - e2 * sl * sl), H = 70;
+const C = [(N + H) * cl * co, (N + H) * cl * so, (N * (1 - e2) + H) * sl];
+const E = [-so, co, 0], No = [-sl * co, -sl * so, cl], U = [cl * co, cl * so, sl];
+const verts = [], idx = [];
+const quad = (...p) => { const b = verts.length / 3; for (const [x, y, z] of p) { const w = [0, 1, 2].map(i => E[i] * x + No[i] * y + U[i] * z); verts.push(w[0], w[2], -w[1]); } idx.push(b, b + 1, b + 2, b, b + 2, b + 3); };
+quad([-6000, -6000, 0], [6000, -6000, 0], [6000, 6000, 0], [-6000, 6000, 0]);
+quad([-30, 40, 0], [30, 40, 0], [30, 40, 30], [-30, 40, 30]);
+quad([-30, 40, 30], [30, 40, 30], [30, 60, 30], [-30, 60, 30]);
+async function glb() {
+  const draco3d = require('draco3d');
+  const m = await draco3d.createEncoderModule({}), enc = new m.Encoder(), mb = new m.MeshBuilder(), mesh = new m.Mesh();
+  mb.AddFacesToMesh(mesh, idx.length / 3, new Uint16Array(idx));
+  const id = mb.AddFloatAttributeToMesh(mesh, m.POSITION, verts.length / 3, 3, new Float32Array(verts));
+  enc.SetAttributeQuantization(m.POSITION, 20); enc.SetEncodingMethod(m.MESH_SEQUENTIAL_ENCODING);
+  const out = new m.DracoInt8Array(), n = enc.EncodeMeshToDracoBuffer(mesh, out); assert(n > 0);
+  let bin = Buffer.from(Int8Array.from({ length: n }, (_, i) => out.GetValue(i)).buffer); bin = Buffer.concat([bin, Buffer.alloc((4 - n % 4) % 4)]);
+  const mn = [0, 1, 2].map(k => Math.min(...verts.filter((_, i) => i % 3 === k))), mx = [0, 1, 2].map(k => Math.max(...verts.filter((_, i) => i % 3 === k)));
+  let j = JSON.stringify({ asset: { version: '2.0', copyright: 'Google;Test Data Co' }, extensionsUsed: ['KHR_draco_mesh_compression', 'KHR_materials_unlit'], extensionsRequired: ['KHR_draco_mesh_compression'], scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, translation: [C[0], C[2], -C[1]] }], materials: [{ extensions: { KHR_materials_unlit: {} }, pbrMetallicRoughness: { baseColorFactor: [.5, .55, .5, 1] }, doubleSided: true }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0, extensions: { KHR_draco_mesh_compression: { bufferView: 0, attributes: { POSITION: id } } } }] }],
+    accessors: [{ componentType: 5126, count: verts.length / 3, type: 'VEC3', min: mn, max: mx }, { componentType: 5123, count: idx.length, type: 'SCALAR' }], bufferViews: [{ buffer: 0, byteLength: n }], buffers: [{ byteLength: bin.length }] });
+  j = Buffer.from(j.padEnd(Math.ceil(j.length / 4) * 4)); const u = (...v) => { const b = Buffer.alloc(v.length * 4); v.forEach((x, i) => b.writeUInt32LE(x, i * 4)); return b; };
+  return Buffer.concat([u(0x46546c67, 2, 28 + j.length + bin.length, j.length, 0x4e4f534a), j, u(bin.length, 0x004e4942), bin]);
+}
+
+
+// 本物の Google には1回もつながず、模擬の応答で確かめる
+async function google() {
+  const tile = await glb(), cors = { 'access-control-allow-origin': '*' }; let roots = 0, mode = 'ok';
+  const fail = { quota: [429, 'Quota exceeded for quota metric Root tileset requests and limit Root tileset requests per day', 'RATE_LIMIT_EXCEEDED'], ref: [403, 'Requests from referer null are blocked.', 'API_KEY_HTTP_REFERRER_BLOCKED'], bad: [400, 'API key not valid.', 'API_KEY_INVALID'] };
+  const p = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  await p.route('https://tile.googleapis.com/**', r => {
+    const u = new URL(r.request().url()); if (!u.pathname.endsWith('root.json')) return r.fulfill({ headers: cors, contentType: 'model/gltf-binary', body: tile });
+    roots++; if (mode === 'down') return r.abort();
+    if (fail[mode]) { const [status, message, reason] = fail[mode]; return r.fulfill({ status, headers: cors, json: { error: { code: status, message, details: [{ reason }] } } }); }
+    r.fulfill({ headers: cors, json: { asset: { version: '1.1' }, geometricError: 1e5, root: { boundingVolume: { sphere: [...C, 9000] }, geometricError: 0, refine: 'REPLACE', content: { uri: '/v1/3dtiles/x/tile.glb?session=SESS' } } } });
+  });
+  const go = async (place, want) => { await p.fill('#place', place); await p.tap('#go'); await p.waitForFunction(k => __t.mode === 'drive' && (k === 'google') === (__t.kind === 'google'), want, { timeout: 45000 }); return p.textContent('#noteText'); };
+  const shibuya = '35.65952, 139.70056', sakae = '35.17005, 136.90850';
+  assert(await p.isChecked('#mapG')); await p.screenshot({ path: '.tmp/g0.png' });
+  assert.match(await go(sakae, 'nagoya'), /未設定/); assert.equal(roots, 0, 'キーがなければ Google につながない'); await p.screenshot({ path: '.tmp/g1.png' });
+  for (const [m, re] of [['bad', /正しくありません/], ['ref', /ウェブサイトの制限/], ['down', /接続できません/]]) {
+    mode = m; const n = roots; await p.tap('#bPlace'); await p.fill('#key', 'k'); assert.match(await go(sakae, 'nagoya'), re); assert.equal(roots, n + 1, '失敗しても再試行しない');
+  }
+  mode = 'ok'; roots = 0; await p.tap('#bPlace'); await go(shibuya, 'google');
+  let s = await state(p); await run(p, [], 1); s = await state(p); assert(Math.abs(s.y - 70) < 1, '地面の上'); await run(p, ['up'], 2); assert((await state(p)).v > 5);
+  await p.waitForTimeout(400); assert.match(await p.textContent('#creditG'), /Google Maps.*Test Data Co/); await p.screenshot({ path: '.tmp/g2.png' });
+  await p.tap('#bPlace'); await go('35.6605, 139.7015', 'google'); await p.tap('#bPlace'); await go(shibuya, 'google'); assert.equal(roots, 1, '場所を変えても1カウントのまま');
+  await p.tap('#bPlace'); assert.match(await p.textContent('#used'), /今日 4 \/ 32 回、今月 4/);
+  await p.reload(); assert.equal(await p.inputValue('#key'), 'k'); assert.equal(roots, 1, 'ページを開いただけでは数えない');
+  mode = 'quota'; assert.match(await go(shibuya, 'nagoya'), /今日の上限.*ごろに戻ります。\n名古屋駅から/s); assert.equal(roots, 2);
+  await p.tap('#bPlace'); await go(shibuya, 'nagoya'); assert.equal(roots, 2, '上限に達した日は、もう Google につながない');
+  await p.evaluate(() => { const u = JSON.parse(localStorage['boxdrive.google']); localStorage['boxdrive.google'] = JSON.stringify({ date: u.date, day: 0, month: 950 }); });
+  await p.tap('#bPlace'); assert.match(await go(shibuya, 'nagoya'), /今月の上限/); assert.equal(roots, 2);
+  errors.splice(0, errors.length, ...errors.filter(e => !/tile\.googleapis|GoogleRoot|fetchData/.test(e))); await p.close(); console.log('Google(模擬) OK');
+}
 async function places() {
   const p = await open({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
-  assert(!await p.isChecked('#photo'), 'スマホは軽い表示が初期値');
-  const names = await p.$$eval('#places button', v => v.map(b => b.textContent));
+  await p.check('#mapN'); assert(!await p.isChecked('#photo'), 'スマホは軽い表示が初期値');
+  const names = await p.$$eval('#places button:not([hidden])', v => v.map(b => b.textContent));
   for (const [i, n] of names.entries()) {
     const b0 = p.bytes, t = Date.now(); await p.tap(`#places button:nth-child(${i + 1})`); await p.tap('#go'); await ready(p); await run(p, [], 1);
     const r = await p.evaluate(() => { const d = __t.drive; return { ずれ: Math.round(Math.hypot(d.pos.x, d.pos.z)), 標高差: +(d.pos.y - __t.cast(__t.V(d.pos.x, 2000, d.pos.z), __t.V(0, -1, 0), 4000).point.y).toFixed(2), 建物: __t.tiles.visibleTiles.size }; });
@@ -72,6 +130,6 @@ async function places() {
   }
   await p.close();
 }
-const all = { drive, phone, places };
+const all = { drive, phone, google, places };
 try { for (const k in all) if (!only || only === k) await all[k](); } finally { await b.close(); if (errors.length) console.log(errors.slice(0, 5)); }
 assert.equal(errors.length, 0); console.log('OK');

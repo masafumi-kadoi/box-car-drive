@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>箱車ドライブ 名古屋</title>
+<title>箱車ドライブ</title>
 <style>
 :root{--ink:#14202b;--paper:#fff;--line:#c9d2da;--mute:#56646f;--go:#d8372a}
 *{box-sizing:border-box}
@@ -15,12 +15,15 @@ button{cursor:pointer}
 h1{font-size:24px;line-height:1.3;margin:0 0 4px}
 #panel p{margin:0 0 16px;color:var(--mute);font-size:14px}
 label{display:block;font-weight:600;margin:0 0 4px}
-input[type=text]{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;margin-bottom:8px}
+input[type=text],input[type=password]{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;margin-bottom:8px}
 .check{font-weight:400;font-size:14px;display:flex;gap:8px;align-items:center;margin-bottom:16px}
 .places{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
 .places button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 10px;font-size:14px}
 .places button:hover{background:#eef2f5}
 .main{width:100%;padding:12px;border:0;border-radius:6px;background:var(--go);color:#fff;font-weight:700}
+fieldset{border:0;padding:0;margin:0 0 12px}legend{font-weight:600;padding:0;margin-bottom:4px}fieldset .check{margin-bottom:4px}input[type=radio]{margin:0}
+#note{position:fixed;left:50%;top:132px;transform:translateX(-50%);width:max-content;max-width:min(520px,calc(100vw - 32px));background:#fff;padding:10px 8px 10px 16px;border-radius:8px;box-shadow:0 6px 24px #14202b40;display:flex;gap:8px;align-items:flex-start;font-size:14px;white-space:pre-line}#note button{border:0;background:none;font-size:20px;line-height:1;padding:4px 8px}
+#credit b{font-size:14px;font-weight:500;margin-right:6px}
 #err{color:#a81c12;font-size:14px;margin:0 0 12px;white-space:pre-line}
 #hud{position:fixed;right:20px;bottom:44px;text-align:right;color:#fff;text-shadow:0 1px 4px #000a;pointer-events:none}
 #speed{font-size:60px;line-height:1;font-weight:700;font-variant-numeric:tabular-nums}
@@ -42,14 +45,22 @@ input[type=text]{width:100%;padding:10px 12px;border:1px solid var(--line);borde
 <button data-k="left" aria-label="左" style="left:16px;bottom:60px">◀</button><button data-k="right" aria-label="右" style="left:96px;bottom:60px">▶</button>
 <button data-k="up" aria-label="アクセル" style="right:16px;bottom:116px">▲</button><button data-k="down" aria-label="ブレーキ・バック" style="right:92px;bottom:60px">▼</button></div>
 <div id="msg" role="status" hidden></div>
-<div id="credit">出典: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">3D都市モデル(Project PLATEAU)名古屋市</a>(国土交通省)を加工して作成 / <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>(写真・標高)を加工して作成</div>
+<div id="note" role="status" hidden><span id="noteText"></span><button id="noteClose" aria-label="閉じる">×</button></div>
+<div id="credit"><span id="creditG" hidden><b translate="no">Google Maps</b> <span id="attr"></span>(車はこのアプリの独自モデル、ほかの3D表示は Google Maps のデータ)</span><span id="creditN">出典: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">3D都市モデル(Project PLATEAU)名古屋市</a>(国土交通省)を加工して作成 / <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>(写真・標高)を加工して作成</span></div>
 <form id="panel">
-<h1>箱車ドライブ 名古屋</h1><p>名古屋市の3D都市モデルの中を、箱の車で走ります。登録もキーも不要です。1か所で最大200MBほど読み込むので、Wi-Fiをおすすめします。</p>
+<h1>箱車ドライブ</h1><p>3D地図の中を、箱の車で走ります。通信量が多いので、Wi-Fiをおすすめします。</p>
 <div id="err" role="alert" hidden></div>
+<fieldset><legend>地図</legend>
+<label class="check"><input type="radio" name="map" id="mapG" value="google">Googleの3D地図(APIキーが必要)</label>
+<label class="check"><input type="radio" name="map" id="mapN" value="nagoya">名古屋市データ(キー不要)</label></fieldset>
+<div id="optG"><label for="key">Google Maps APIキー</label>
+<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
+<label class="check"><input id="save" type="checkbox" checked>このブラウザに保存する</label>
+<p><span id="used"></span>。場所を変えるだけなら、約3時間は回数が増えません。<a href="https://github.com/masafumi-kadoi/box-car-drive/blob/gh-pages/google-setup.md" target="_blank" rel="noopener">キーの作り方</a></p></div>
 <label for="place">スタート地点</label>
 <input id="place" type="text" autocomplete="off" placeholder="緯度, 経度 または Google Maps のURL">
 <div class="places" id="places"></div>
-<label class="check"><input id="photo" type="checkbox">建物に写真を貼る(中心部の6区のみ。通信量が増えます)</label>
+<div id="optN"><label class="check"><input id="photo" type="checkbox">建物に写真を貼る(中心部の6区のみ。通信量が増えます)</label></div>
 <button class="main" id="go">ここから走る</button>
 </form>
 <script type="module">/*BUNDLE*/</script>

@@ -12,6 +12,7 @@
     "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
+    "draco3d": "^1.5.9",
     "esbuild": "^0.28.2",
     "playwright": "1.63.0"
   }

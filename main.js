@@ -3,8 +3,11 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { TilesRenderer, WGS84_ELLIPSOID, OBJECT_FRAME } from '3d-tiles-renderer';
 import { GLTFExtensionsPlugin, LoadRegionPlugin, BaseRegion } from '3d-tiles-renderer/plugins';
 import { FAILED } from '3d-tiles-renderer/core';
+import { GoogleCloudAuthPlugin } from '3d-tiles-renderer/core/plugins';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { store } from './store.js';
 import { Terrain } from './terrain.js';
+import { GoogleRoot, usage } from './google.js';
 import WARDS from './wards.json';
 
 const $ = id => document.getElementById(id);
@@ -133,7 +136,7 @@ const nearArea = new Area(350, true), farArea = new Area(PHONE ? 1500 : 2500, fa
 const frame4 = new THREE.Matrix4();
 const terrain = new Terrain(WGS84_ELLIPSOID, renderer.capabilities.getMaxAnisotropy());
 scene.add(terrain.group);
-let tiles = null, load = null, photoMode = null;
+let tiles = null, load = null;
 
 // 壁の色を建物ごとに少し変える
 const TONES = [0xe2ded6, 0xcfd3d6, 0xd8cbbb, 0xbcc3c9, 0xe9e6df, 0xc9bfb4].map(c => new THREE.Color(c));
@@ -150,21 +153,38 @@ function dress(root) {
     o.material = new THREE.MeshLambertMaterial({ vertexColors: true });
   });
 }
-function openTiles(photo) {
-  if (tiles && photoMode === photo) return;
+// kind: 'google' | 'photo'(名古屋市データ、写真つき) | 'plain'(名古屋市データ、写真なし)
+let kind = null, openedAt = 0;
+const SESSION = 2.9 * 3600e3; // Googleの1回分で使える時間(公式は3時間)
+// 同じ地図をもう開いていれば使い回す。Googleは root.json の取得1回が課金の1カウントなので、場所を変えるだけでは取り直さない
+const reusable = k => tiles && kind === k && (k !== 'google' || Date.now() - openedAt < SESSION);
+function openTiles(next, key) {
+  if (reusable(next)) return;
   if (tiles) { scene.remove(tiles.group); tiles.dispose(); }
-  photoMode = photo; nearArea.sphere.radius = photo && !PHONE ? 350 : 200;
-  const t = tiles = new TilesRenderer(ROOT);
-  t.registerPlugin(new Nagoya(photo));
-  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false, plugins: [wallPhoto] }));
-  t.registerPlugin(new LoadRegionPlugin({ regions: [farArea, nearArea] }));
-  t.accelerateRaycast = false; t.loadSiblings = false;
-  t.lruCache.maxBytesSize = (PHONE ? .35 : photo ? 1.2 : .6) * 2 ** 30; t.lruCache.minBytesSize = t.lruCache.maxBytesSize * .75;
+  kind = next; openedAt = Date.now();
+  const google = kind === 'google', photo = kind === 'photo';
+  nearArea.sphere.radius = photo && !PHONE ? 350 : 200;
+  const t = tiles = new TilesRenderer(google ? GoogleRoot.URL : ROOT);
+  t.registerPlugin(google ? new GoogleRoot(new GoogleCloudAuthPlugin({ apiToken: key })) : new Nagoya(photo));
+  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false, plugins: google ? [] : [wallPhoto] }));
+  if (!google) { t.registerPlugin(new LoadRegionPlugin({ regions: [farArea, nearArea] })); t.loadSiblings = false; }
+  t.accelerateRaycast = false; // 外接箱が不正確なタイルがあるため、メッシュを直接調べる
+  if (google) t.errorTarget = PHONE ? 24 : 14;
+  t.lruCache.maxBytesSize = (PHONE ? .35 : photo ? 1.2 : google ? .8 : .6) * 2 ** 30; t.lruCache.minBytesSize = t.lruCache.maxBytesSize * .75;
   t.setCamera(camera); t.setResolutionFromRenderer(camera, renderer);
-  t.addEventListener('load-model', e => dress(e.scene));
+  t.addEventListener('load-model', e => google ? prepare(e.scene) : dress(e.scene));
   t.addEventListener('dispose-model', e => e.scene.traverse(o => { if (o.geometry) o.geometry.boundsTree = null; }));
-  if (PHONE) { t.downloadQueue.maxJobs = 6; t.parseQueue.maxJobs = 1; }
-  scene.add(t.group); world.length = 0; world.push(t.group, terrain.near);
+  t.addEventListener('load-error', e => {
+    if (!google || t !== tiles) return;
+    if (!e.tile) fallback(e.error.message); // 自動で再試行はしない(回数を使わないため)
+    else if (Date.now() - openedAt > SESSION) note('Googleの地図は1回で3時間までです。「場所を変える」から走り直すと、もう1回分を使います。');
+  });
+  if (PHONE) { t.downloadQueue.maxJobs = 6; t.parseQueue.maxJobs = google ? 2 : 1; }
+  scene.add(t.group); world.length = 0; world.push(t.group);
+  if (!google) world.push(terrain.near); else terrain.clear(); // Googleの地図に他の地図を重ねない
+  terrain.group.visible = !google;
+  scene.fog.near = google ? 1500 : 900; scene.fog.far = google ? 9000 : 2600;
+  $('creditG').hidden = !google; $('creditN').hidden = google;
 }
 // 指定した緯度経度(ラジアン)を、画面の世界の原点にする。上 = +Y、北 = +Z
 function setOrigin(lat, lon) {
@@ -173,15 +193,25 @@ function setOrigin(lat, lon) {
   frame4.invert().decompose(g.position, g.quaternion, g.scale); g.updateMatrixWorld(true);
   terrain.group.matrix.copy(g.matrixWorld); terrain.group.updateMatrixWorld(true);
 }
-function open(lat, lon, photo, play) {
+function open(lat, lon, next, play, key) {
   const heading = drive.heading;
   drive = newDrive(); drive.heading = heading; car.visible = false;
   nearArea.on = play; // 最初の画面の背景は、通信量を抑えるため大きな建物だけ
-  openTiles(photo); setOrigin(lat * DEG, lon * DEG);
-  load = { lat: lat * DEG, lon: lon * DEG, t: 0, quiet: 0, play }; // quiet = 前回の確認からの秒数
+  openTiles(next, key); setOrigin(lat * DEG, lon * DEG);
+  load = { lat: lat * DEG, lon: lon * DEG, t: 0, quiet: 0, stage: 0, ground: null, play };
   mode = 'loading';
-  camera.up.set(0, 0, 1); camera.position.set(0, 800, 0); camera.lookAt(0, 0, 0);
-  if (play) say('名古屋の街を読み込んでいます…');
+  camera.up.set(0, 0, 1); camera.position.set(0, kind === 'google' ? 9500 : 800, 0); camera.lookAt(0, 0, 0);
+  if (play) say(kind === 'google' ? 'Googleの3D地図を読み込んでいます…' : '名古屋の街を読み込んでいます…');
+}
+// Googleの地図が使えない時は、理由を出して名古屋市データ版で走る
+function fallback(reason) {
+  const at = load && [load.lat / DEG, load.lon / DEG], here = at && inCity(at);
+  startNagoya(here ? at : PLACES['名古屋駅'], `${reason}\n${here ? '' : '名古屋駅から、'}名古屋市データ版で走ります。`);
+}
+function startNagoya(at, text) {
+  const photo = $('photo').checked;
+  store.set('boxdrive.loading', photo ? '1' : null);
+  showPanel(false); note(text); open(...at, photo ? 'photo' : 'plain', true);
 }
 // 車の近くの建物がすべて届いたか
 function nearLoaded() {
@@ -193,8 +223,22 @@ function nearLoaded() {
   };
   return !!tiles.root && done(tiles.root);
 }
+// Google: 上空から段階的に近づき、地面の高さが分かったら車を置く
+const ALT = [1500, 300, 90];
+function loadGoogle(dt) {
+  const s = tiles.stats, busy = !tiles.root || s.downloading + s.parsing + s.queued > 0;
+  load.t += dt; load.quiet = busy ? 0 : load.quiet + dt;
+  if (load.t > 40 && load.ground === null) return fallback('Googleの地図データが届きませんでした。');
+  if (load.quiet < .5 && !(load.t > 10 && load.ground !== null)) return;
+  const g = groundAt(0, 0, 9400, 12000);
+  if (!g) return;
+  load.ground = g.point.y;
+  if (load.stage < ALT.length) { camera.position.set(0, load.ground + ALT[load.stage++], 0); load.t = load.quiet = 0; }
+  else if (spawn(0, 0)) faceOpen();
+}
 function updateLoading(dt) {
-  load.t += dt; load.quiet += dt;
+  if (kind === 'google') return loadGoogle(dt);
+  load.t += dt; load.quiet += dt; // quiet = 前回の確認からの秒数
   terrain.update(load.lat, load.lon, prepare);
   const ready = terrain.ready(load.lat, load.lon);
   if (!ready && load.t > 40) { mode = 'idle'; store.set('boxdrive.loading', null); showPanel(true); return warn('地図データが届きません。通信環境を確認して、もう一度試してください。', $('place')); }
@@ -207,7 +251,6 @@ function updateLoading(dt) {
     if (!load.play) { mode = 'idle'; car.visible = false; }
   }
 }
-// 建物の上や中を避けて、空が見える地面のうち近い所に車を置く
 function faceOpen() { // いちばん見通しのよい方を向く
   let best = -1;
   const o = drive.pos.clone().addScaledVector(UP, 1.2);
@@ -217,19 +260,25 @@ function faceOpen() { // いちばん見通しのよい方を向く
   }
   car.quaternion.setFromAxisAngle(UP, -drive.heading);
 }
+// 名古屋市データ: 建物の上や中を避けて、空が見える地面のうち近い所。Google: 建物と地面の区別がないので、周囲でいちばん低い面
 function spawn(cx, cz) {
   let best = null;
-  for (let r = 0; r <= 120 && !best; r += 6) for (let i = 0, n = r ? 12 : 1; i < n && !best; i++) {
+  if (kind === 'google') for (const r of [0, 6, 12]) for (let i = 0; i < (r ? 8 : 1); i++) {
+    const a = i * Math.PI / 4, h = groundAt(cx + r * Math.cos(a), cz + r * Math.sin(a), 9400, 12000);
+    if (h && h.normal.y > .7 && (!best || h.point.y < best.y - 1.5)) best = h.point;
+  } else for (let r = 0; r <= 120 && !best; r += 6) for (let i = 0, n = r ? 12 : 1; i < n && !best; i++) {
     const a = i / n * Math.PI * 2, x = cx + r * Math.cos(a), z = cz + r * Math.sin(a);
     const h = [[0, 0], [4, 4], [4, -4], [-4, 4], [-4, -4]].map(([p, q]) => groundAt(x + p, z + q, 2000, 4000));
     if (h.every(v => v?.ground)) best = h[0].point;
   }
-  best ??= cast(V(cx, 2000, cz), DOWN, 4000)?.point;
+  best ??= cast(V(cx, 9400, cz), DOWN, 12000)?.point;
   if (!best) return false;
   const heading = drive.heading;
   drive = newDrive(); drive.heading = heading; drive.pos.copy(best); drive.pos.y += .5;
   mode = 'drive'; car.visible = true; car.quaternion.setFromAxisAngle(UP, -heading);
-  camera.up.copy(UP); snapCam = true; say(''); return true;
+  camera.up.copy(UP); snapCam = true; say('');
+  if (!$('note').hidden) noteTimer = setTimeout(note, 12000);
+  return true;
 }
 
 // ---------- 運転 ----------
@@ -367,13 +416,22 @@ function rebase() {
 }
 
 // ---------- 画面 ----------
-const PLACES = { '名古屋駅': [35.17085, 136.88375], '栄': [35.17005, 136.90850], '名古屋城': [35.18180, 136.89990], '大須': [35.15925, 136.90330], '熱田神宮': [35.12550, 136.90610], '名古屋港': [35.09850, 136.88280], 'バンテリンドーム': [35.18450, 136.94640], '東山公園': [35.15780, 136.97270] };
+const PLACES = { '名古屋駅': [35.17085, 136.88375], '栄': [35.17005, 136.90850], '名古屋城': [35.18180, 136.89990], '大須': [35.15925, 136.90330], '熱田神宮': [35.12550, 136.90610], '名古屋港': [35.09850, 136.88280], 'バンテリンドーム': [35.18450, 136.94640], '東山公園': [35.15780, 136.97270], '東京 渋谷': [35.65952, 139.70056], '大阪 道頓堀': [34.66925, 135.50125] };
 for (const [n, p] of Object.entries(PLACES)) {
   const b = document.createElement('button'); b.type = 'button'; b.textContent = n;
   b.onclick = () => { $('place').value = p.join(', '); }; $('places').append(b);
 }
-const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
 $('place').value = PLACES['名古屋駅'].join(', ');
+$('key').value = store.get('boxdrive.key') || '';
+const mapChoice = () => $('mapG').checked ? 'google' : 'nagoya';
+function showChoice() {
+  const google = mapChoice() === 'google', u = usage.now();
+  $('optG').hidden = !google; $('optN').hidden = google;
+  $('used').textContent = `この端末で今日 ${u.day} / ${usage.DAY} 回、今月 ${u.month} / ${usage.MONTH} 回`;
+  for (const b of $('places').children) b.hidden = !google && !inCity(PLACES[b.textContent]);
+}
+$(store.get('boxdrive.map') === 'nagoya' ? 'mapN' : 'mapG').checked = true;
+$('mapG').onchange = $('mapN').onchange = showChoice;
 // 前回、写真つきの読み込み中に落ちていたら、写真なしに戻す
 if (store.get('boxdrive.loading')) {
   store.set('boxdrive.loading', null); store.set('boxdrive.photo', '0');
@@ -391,7 +449,11 @@ function parsePlace(s) {
 }
 const inCity = ([lat, lon]) => Object.values(WARDS).some(({ region: r }) => lon * DEG > r[0] && lat * DEG > r[1] && lon * DEG < r[2] && lat * DEG < r[3]);
 function say(t) { $('msg').textContent = t; $('msg').hidden = !t; }
+let noteTimer = 0;
+function note(t) { clearTimeout(noteTimer); $('noteText').textContent = t || ''; $('note').hidden = !t; }
+$('noteClose').onclick = () => note();
 function showPanel(on) {
+  if (on) { showChoice(); note(); }
   $('panel').hidden = !on;
   for (const id of ['hud', 'keys', 'bar', 'pad']) $(id).hidden = on;
   for (const k in input) input[k] = false;
@@ -400,12 +462,19 @@ function showPanel(on) {
 const warn = (t, el) => { $('err').textContent = t; $('err').hidden = false; el.focus(); };
 $('panel').onsubmit = e => {
   e.preventDefault(); $('err').hidden = true;
-  const p = parsePlace($('place').value);
-  if (!p) return warn('スタート地点は「35.1709, 136.8838」の形か、座標入りの Google Maps のURLで入力してください。短縮URLは使えません。', $('place'));
-  if (!inCity(p)) return warn('名古屋市の外です。市内の地点を入力してください。', $('place'));
-  store.set('boxdrive.photo', $('photo').checked ? '1' : '0');
-  store.set('boxdrive.loading', $('photo').checked ? '1' : null);
-  showPanel(false); open(...p, $('photo').checked, true);
+  const p = parsePlace($('place').value), google = mapChoice() === 'google', key = $('key').value.trim();
+  if (!p || Math.abs(p[0]) > 85 || Math.abs(p[1]) > 180) return warn('スタート地点は「35.1709, 136.8838」の形か、座標入りの Google Maps のURLで入力してください。短縮URLは使えません。', $('place'));
+  if (!google && !inCity(p)) return warn('名古屋市の外です。市内の地点を入力してください。', $('place'));
+  store.set('boxdrive.map', mapChoice()); store.set('boxdrive.photo', $('photo').checked ? '1' : '0');
+  if (!google) return startNagoya(p, '');
+  store.set('boxdrive.key', $('save').checked && key ? key : null);
+  load = { lat: p[0] * DEG, lon: p[1] * DEG };
+  if (!key) return fallback('Google Maps の APIキーが未設定です。');
+  if (!reusable('google')) {
+    const stop = usage.blocked(); if (stop) return fallback(stop);
+    usage.add(); // 送る前に数える
+  }
+  showPanel(false); open(...p, 'google', true, key);
 };
 $('bPlace').onclick = () => showPanel(true);
 const reset = () => { if (mode === 'drive') spawn(drive.pos.x, drive.pos.z); };
@@ -437,6 +506,7 @@ function hud(dt) {
   if ((hudT += dt) < .15) return; hudT = 0;
   $('speed').textContent = Math.round(Math.abs(drive.speed) * 3.6);
   if (mode === 'drive') { const { lat, lon } = locate(); $('pos').textContent = `${(lat / DEG).toFixed(5)}, ${(lon / DEG).toFixed(5)}`; }
+  if (kind === 'google') $('attr').textContent = tiles.getAttributions([]).filter(a => a.type === 'string').map(a => a.value).join('; ');
 }
 
 const STEP = 1 / 60;
@@ -447,7 +517,7 @@ function frame(now) {
   if (mode === 'drive') {
     if ($('panel').hidden) { acc += dt; while (acc >= STEP) { step(STEP); acc -= STEP; } }
     rebase(); poseCar(dt); poseCamera(dt);
-    const { lat, lon } = locate(); terrain.update(lat, lon, prepare);
+    if (kind !== 'google') { const { lat, lon } = locate(); terrain.update(lat, lon, prepare); }
   } else if (mode === 'idle') {
     orbit += dt * .03; camera.up.copy(UP);
     camera.position.set(Math.sin(orbit) * 420, drive.pos.y + 260, Math.cos(orbit) * 420); camera.lookAt(0, drive.pos.y + 40, 0);
@@ -458,6 +528,6 @@ function frame(now) {
   hud(dt);
   renderer.render(scene, camera);
 }
-addEventListener('resize', resize); resize();
-open(...PLACES['名古屋駅'], $('photo').checked, false); renderer.setAnimationLoop(frame);
+addEventListener('resize', resize); resize(); showChoice();
+open(...PLACES['名古屋駅'], $('photo').checked ? 'photo' : 'plain', false); renderer.setAnimationLoop(frame);
 /*TEST*/
