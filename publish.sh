@@ -2,6 +2,9 @@
 # dist/index.html、dist/car.bin(車)、 docs/google-setup.md を公開ページ(gh-pages ブランチ)に反映する。壁の写真 tex/ も更新する時は、そのフォルダを引数に渡す
 set -e
 cd "$(dirname "$0")"
+# GitHub の main にある変更を取り込まずに公開すると、他の機能を消してしまう
+git fetch -q origin main
+git merge-base --is-ancestor origin/main HEAD || { echo 'main に未取り込みの変更があります。先に git merge origin/main をしてください'; exit 1; }
 git fetch -q origin gh-pages
 export GIT_INDEX_FILE="$(mktemp -u)"
 git read-tree FETCH_HEAD

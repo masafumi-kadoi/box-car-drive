@@ -2,11 +2,16 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-const shadow = (w, l) => {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: .3, depthWrite: false }));
-  m.position.y = .06; return m;
-};
+// open: 0 = 走る形、1 = 飛ぶ形。飛ぶ時はタイヤを車体の下へ出しながら、進行方向を軸に90度倒して水平にする
+export function poseRig(rig, open, spin, steer) {
+  const out = THREE.MathUtils.smoothstep(open, 0, .5), fold = THREE.MathUtils.smoothstep(open, .3, 1); // 先に出してから倒し、車体に当てない
+  for (const w of rig.wheels) {
+    w.at ??= w.pivot.position.clone(); const s = Math.sign(w.at.x);
+    w.m.rotation.x = spin;
+    w.pivot.rotation.set(0, w.front ? -steer * .45 * (1 - out) : 0, -s * fold * Math.PI / 2, 'ZYX');
+    w.pivot.position.set(w.at.x + s * .2 * out, w.at.y - .36 * out, w.at.z);
+  }
+}
 
 export function boxCar() {
   const body = new THREE.Group();
@@ -27,7 +32,6 @@ export function boxCar() {
     pivot.position.set(x * .95, .42, z * 1.35); pivot.add(m); body.add(pivot);
     return { pivot, m, front: z > 0 };
   });
-  body.add(shadow(2.6, 4.9));
   return { body, wheels, radius: .42, halfL: 2.1, halfW: .95, eye: { up: 1.75, fwd: 2.3 } };
 }
 
@@ -72,7 +76,7 @@ export async function loadCar(url, renderer) {
     const m = new THREE.Mesh(geo, mats[g.mat]); m.scale.setScalar(g.half);
     (parts[g.part] ??= new THREE.Group()).add(m);
   }
-  const body = new THREE.Group(); body.add(parts.body, shadow(2.3, 5));
+  const body = new THREE.Group(); body.add(parts.body);
   const wheels = head.wheels.map(w => {
     const pivot = new THREE.Group(), m = parts[w.mesh].clone();
     pivot.position.set(...w.at); pivot.add(m); body.add(pivot);

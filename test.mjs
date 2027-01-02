@@ -46,6 +46,9 @@ async function drive() {
   await p.keyboard.down('w'); await p.waitForTimeout(1200); await p.keyboard.up('w'); assert((await state(p)).v > .5, 'キー入力で進む');
   await run(p, ['brake'], 4); assert(Math.abs((await state(p)).v) < .1, '止まる');
   const h0 = (await state(p)).h; await run(p, ['up', 'right'], 2); let s = await state(p); assert(s.h > h0 + .1 && s.g, '右へ曲がる');
+  await p.keyboard.press('f'); await p.keyboard.down('Space'); await p.waitForTimeout(3500); await p.keyboard.up('Space'); const up = await p.evaluate(() => [__t.drive.fly, __t.drive.pos.y - __t.drive.floor]); assert(up[0] === 'air' && up[1] > 8, 'Fキーで飛ぶ'); await p.keyboard.down('w'); await p.keyboard.down('d'); await p.waitForTimeout(2500); await p.screenshot({ path: '.tmp/fly-sakae.png' }); await p.keyboard.up('w'); await p.keyboard.up('d');
+  await p.keyboard.press('f'); await run(p, [], 30); assert(await p.evaluate(() => !__t.drive.fly && __t.drive.grounded), 'Fキーで着陸');
+  await p.keyboard.press('r'); await run(p, [], 1);
   // 周囲の壁を1つ探し、正面から突っ込む
   const wall = await p.evaluate(() => {
     const d = __t.drive; let best = null;
@@ -130,6 +133,30 @@ async function google() {
   const wheel = () => p.evaluate(() => { const w = __t.rig.wheels; return [__t.rig.radius, w[0].m.rotation.x, w[0].pivot.rotation.y, w[2].pivot.rotation.y]; });
   await p.waitForFunction(() => __t.rig.radius === .36); await p.evaluate(() => { __t.input.up = __t.input.left = true; }); await p.waitForTimeout(600); const w0 = await wheel(); await p.waitForTimeout(600); const w1 = await wheel();
   await p.evaluate(() => { __t.input.up = __t.input.left = false; }); assert(w1[1] > w0[1] + .5, '車輪が回る'); assert(w1[2] > .1 && w1[3] === 0, '前輪だけが左へ向く');
+  // 最高速度: 変えるとすぐ効き、開き直しても残る
+  await p.tap('#bTop'); const top = (id, v) => p.$eval(id, (r, v) => { r.value = v; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); }, v);
+  await top('#roadTop', 300); await top('#airTop', 1000); assert.match(await p.textContent('#airOut'), /1000 km/); await p.screenshot({ path: '.tmp/tune.png' });
+  const fast = await p.evaluate(() => { const d = __t.drive, r = []; for (const [fly, boost] of [[null, 0], [null, 1], ['air', 0], ['air', 1]]) { Object.assign(d, { fly, heading: 0, speed: 0 }); __t.input.up = true; __t.input.boost = !!boost; let m = 0; for (let i = 0; i < 2400; i++) { d.pos.set(0, fly ? 200 : 70, 0); d.grounded = !fly; d.vy = 0; d.up.set(0, 1, 0); __t.step(1 / 60); m = Math.max(m, d.speed * 3.6); } r.push(Math.round(m)); } __t.input.up = __t.input.boost = false; d.fly = null; return r; });
+  console.log('最高速度 走行/ターボ/飛行/ターボ', fast); [300, 562, 1000, 1800].forEach((v, i) => assert(fast[i] > v * .93 && fast[i] <= v + 1, '設定した最高速度まで出る'));
+  assert.equal(await p.evaluate(() => localStorage['boxdrive.top.air']), '1000'); await top('#roadTop', 144); await top('#airTop', 320); await p.tap('#bTop');
+  // 飛行: 浮く → 壁に当たる → 上を越える → 2km以上進む → 着陸。その間 Google の回数は増えない
+  await p.tap('#bPlace'); await go(shibuya, 'google'); await p.evaluate(() => { __t.drive.heading = 0; }); await p.tap('#bFly');
+  await run(p, [], 3); s = await state(p); assert(s.y > 75 && s.y < 90, '浮き上がる'); assert(await p.isVisible('[data-k=rise]')); await p.waitForTimeout(1200);
+  const fold = () => p.evaluate(() => __t.rig.wheels.map(w => +Math.abs(w.pivot.rotation.z * 180 / Math.PI).toFixed(1))); assert.deepEqual(await fold(), [90, 90, 90, 90], 'タイヤが90度倒れる');
+  { // 上昇・下降ボタンは、押している間だけ効く
+    const y = () => p.evaluate(() => __t.drive.pos.y), hold = async k => { const b = p.locator(`[data-k=${k}]`), a = await y(); await b.dispatchEvent('pointerdown', { pointerId: 1 }).catch(() => {}); return a; };
+    await p.evaluate(() => { Element.prototype.setPointerCapture = () => {}; }); const a = await hold('rise'); await p.waitForTimeout(1200); await p.locator('[data-k=rise]').dispatchEvent('pointerup', { pointerId: 1 }); const c = await y(); assert(c > a + 5, '長押しで上昇');
+    await p.waitForTimeout(1500); const e = await hold('sink'); await p.waitForTimeout(900); await p.locator('[data-k=sink]').dispatchEvent('pointerup', { pointerId: 1 }); assert(await y() < e - 3, '長押しで下降');
+  }
+  const max = await p.evaluate(() => { let m = 0; __t.input.up = true; for (let i = 0; i < 400; i++) { __t.step(1 / 60); m = Math.max(m, __t.drive.pos.z); } __t.input.up = false; return m; });
+  assert(max > 30 && max < 40, '飛んでいても壁は抜けない ' + max);
+  const gap = () => p.evaluate(() => { const d = __t.drive; return __t.cast(__t.V(d.pos.x, d.pos.y + 1.2, d.pos.z), __t.V(0, 0, 1), 60)?.distance; });
+  await p.evaluate(g => { const d = __t.drive; d.pos.z += g - .5; d.speed = 0; d.heading = 0; __t.toggleFly(); }, await gap()); await run(p, [], 20);
+  assert(await p.evaluate(() => !__t.drive.fly) && await gap() > 2.35, '壁ぎわに降りても車体が埋まらない'); await p.evaluate(() => __t.toggleFly());
+  await p.evaluate(() => { __t.drive.speed = 0; __t.drive.heading = 0; }); await run(p, ['rise'], 3); await p.waitForTimeout(1200); await p.screenshot({ path: '.tmp/fly.png' });
+  await run(p, ['up'], 5); s = await state(p); assert(s.z > 60 && s.y > 110, '建物の上を越える'); await run(p, ['up', 'boost'], 25); await p.waitForTimeout(500);
+  assert(Math.hypot((await state(p)).x, (await state(p)).z) < 2000, '原点を置き直す'); await p.tap('#bFly'); await run(p, [], 20);
+  s = await state(p); assert(s.g && await p.evaluate(() => !__t.drive.fly), '着陸する'); await p.waitForTimeout(1200); assert.deepEqual(await fold(), [0, 0, 0, 0], 'タイヤが元に戻る'); await run(p, ['up'], 2); assert((await state(p)).v > 5, '着陸後に走れる'); assert.equal(roots, 1, '飛んでも1カウントのまま');
   await p.waitForTimeout(400); assert.match(await p.textContent('#creditG'), /Google Maps.*Test Data Co/); await p.screenshot({ path: '.tmp/g2.png' });
   await p.tap('#bPlace'); await go('35.6605, 139.7015', 'google'); await p.tap('#bPlace'); await go(shibuya, 'google'); assert.equal(roots, 1, '場所を変えても1カウントのまま');
   await p.tap('#bPlace'); assert.match(await p.textContent('#used'), /今日 4 \/ 25 回、今月 4/);
