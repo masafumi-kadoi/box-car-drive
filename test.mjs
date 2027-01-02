@@ -1,9 +1,10 @@
-// 本物の PLATEAU と地理院タイルを読み込んで走らせる(要インターネット)。node test.mjs [drive|phone|google|places] [chromium|webkit]
+// 本物の PLATEAU と地理院タイルを読み込んで走らせる(要インターネット)。node test.mjs [car|drive|phone|google|places] [chromium|webkit]
 import { createRequire } from 'module'; import assert from 'assert/strict'; import path from 'path';
 const require = createRequire(import.meta.url), pw = require('playwright'), proxy = process.env.HTTPS_PROXY;
 const only = process.argv[2], errors = [];
 const kind = process.argv[3] || 'chromium';
-const b = await pw[kind].launch({ proxy: proxy ? { server: proxy } : undefined, args: kind !== 'chromium' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const b = await pw[kind].launch({ proxy: proxy ? { server: proxy } : undefined, args: kind !== 'chromium' ? [] : process.env.GPU ? ['--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist'] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const CAR = new URL('dist/car.bin', import.meta.url).pathname;
 const open = async o => {
   const p = await b.newPage(o); p.bytes = 0;
   p.on('pageerror', e => errors.push(e.stack)); p.on('console', m => m.type() === 'error' && !/\/xyz\/dem5a/.test(m.location().url) && errors.push(m.text() + m.location().url)); // 詳しい標高がない区画の404は想定内
@@ -11,12 +12,30 @@ const open = async o => {
   await p.addInitScript(() => { // 大きな画像を展開していないかを記録する
     const f = createImageBitmap; window.__big = 0; window.createImageBitmap = async (...a) => { const r = await f(...a); window.__big = Math.max(window.__big, r.width, r.height); return r; };
   });
+  await p.route('**/box-car-drive/car.bin', r => o.noCar ? r.abort() : r.fulfill({ path: CAR, headers: { 'access-control-allow-origin': '*' } }));
   await p.goto('file://' + path.resolve('.tmp/test.html')); return p;
 };
 const ready = p => p.waitForFunction(() => __t.mode === 'drive', null, { timeout: 45000 });
 const state = p => p.evaluate(() => ({ x: __t.drive.pos.x, y: __t.drive.pos.y, z: __t.drive.pos.z, v: __t.drive.speed, h: __t.drive.heading, g: __t.drive.grounded }));
 const run = (p, keys, sec) => p.evaluate(([keys, sec]) => { for (const k in __t.input) __t.input[k] = false; for (const k of keys) __t.input[k] = true; for (let i = 0; i < sec * 60; i++) __t.step(1 / 60); for (const k of keys) __t.input[k] = false; }, [keys, sec]);
 
+// 車のモデル。街は読み込まずに確かめる
+async function car() {
+  const quiet = o => open({ viewport: { width: 600, height: 400 }, ...o });
+  let p = await quiet({}); await p.waitForFunction(() => __t.rig.radius === .36, null, { timeout: 30000 });
+  const r = await p.evaluate(() => {
+    const { rig, car, V } = __t; car.updateMatrixWorld(true); let tris = 0; const lo = V(9, 9, 9), hi = V(-9, -9, -9), v = V();
+    car.traverse(o => { if (!o.isMesh || o.material.opacity === .3) return; const a = o.geometry.attributes.position; tris += o.geometry.index.count / 3; for (let i = 0; i < a.count; i++) { v.fromBufferAttribute(a, i).applyMatrix4(o.matrixWorld); lo.min(v); hi.max(v); } });
+    return { tris, lo: lo.toArray(), hi: hi.toArray(), n: car.children.length, wheels: rig.wheels.map(w => [w.front, ...w.pivot.position.toArray()]), halfL: rig.halfL, halfW: rig.halfW };
+  });
+  console.log('R35', r.tris, r.lo.map(x => x.toFixed(2)), r.hi.map(x => x.toFixed(2)));
+  assert(r.n === 1, '箱の車と入れ替わる'); assert(r.tris < 150000, '軽い'); assert(Math.abs(r.lo[1]) < .03, 'タイヤが地面に着く');
+  assert(Math.abs(r.hi[2] - r.halfL) < .05 && Math.abs(r.hi[0] - r.halfW) < .05, '当たり判定と車体の大きさが合う');
+  assert(r.wheels.length === 4 && r.wheels.every(w => w[0] === w[3] > 0), '前輪は前にある'); await p.close();
+  p = await quiet({ noCar: true }); await p.waitForTimeout(1500);
+  assert.deepEqual(await p.evaluate(() => [__t.rig.radius, __t.car.children.length]), [.42, 1], '読めなければ箱の車のまま'); await p.close();
+  errors.splice(0, errors.length, ...errors.filter(e => !/car\.bin/.test(e))); console.log('車 OK');
+}
 async function drive() {
   const p = await open({ viewport: { width: 1000, height: 620 } });
   assert.deepEqual(await p.evaluate(() => [__t.parsePlace('35.1, 136.9'), __t.parsePlace('https://www.google.com/maps/@35.17,136.9,17z'), __t.parsePlace('abc')]), [[35.1, 136.9], [35.17, 136.9], null]);
@@ -108,6 +127,9 @@ async function google() {
   }
   mode = 'ok'; roots = 0; await p.tap('#bPlace'); await go(shibuya, 'google');
   let s = await state(p); await run(p, [], 1); s = await state(p); assert(Math.abs(s.y - 70) < 1, '地面の上'); await run(p, ['up'], 2); assert((await state(p)).v > 5);
+  const wheel = () => p.evaluate(() => { const w = __t.rig.wheels; return [__t.rig.radius, w[0].m.rotation.x, w[0].pivot.rotation.y, w[2].pivot.rotation.y]; });
+  await p.waitForFunction(() => __t.rig.radius === .36); await p.evaluate(() => { __t.input.up = __t.input.left = true; }); await p.waitForTimeout(600); const w0 = await wheel(); await p.waitForTimeout(600); const w1 = await wheel();
+  await p.evaluate(() => { __t.input.up = __t.input.left = false; }); assert(w1[1] > w0[1] + .5, '車輪が回る'); assert(w1[2] > .1 && w1[3] === 0, '前輪だけが左へ向く');
   await p.waitForTimeout(400); assert.match(await p.textContent('#creditG'), /Google Maps.*Test Data Co/); await p.screenshot({ path: '.tmp/g2.png' });
   await p.tap('#bPlace'); await go('35.6605, 139.7015', 'google'); await p.tap('#bPlace'); await go(shibuya, 'google'); assert.equal(roots, 1, '場所を変えても1カウントのまま');
   await p.tap('#bPlace'); assert.match(await p.textContent('#used'), /今日 4 \/ 25 回、今月 4/);
@@ -130,6 +152,6 @@ async function places() {
   }
   await p.close();
 }
-const all = { drive, phone, google, places };
+const all = { car, drive, phone, google, places };
 try { for (const k in all) if (!only || only === k) await all[k](); } finally { await b.close(); if (errors.length) console.log(errors.slice(0, 5)); }
 assert.equal(errors.length, 0); console.log('OK');

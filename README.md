@@ -1,6 +1,6 @@
 # 箱車ドライブ
 
-3D地図の中を、箱の車で走るブラウザアプリ。地図は2種類から選べる。
+3D地図の中を、車(R35)で走るブラウザアプリ。地図は2種類から選べる。
 
 - **Googleの3D地図**: Photorealistic 3D Tiles(Map Tiles API)。APIキーが必要で、無料枠の中だけで使う作りにしている
 - **名古屋市データ**: 無料の公開データ。キーは不要。Googleの地図が使えない時は、自動でこちらに切り替わる
@@ -24,6 +24,13 @@ W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ�
 
 どちらも出典の表示が条件なので、画面下の出典は消さないこと。高架道路や橋、街路樹はデータになく、地面は平らな写真になる。
 
+## 車のモデル
+
+`dist/car.bin` は、R35 のモデルを軽くしてアプリ専用の形式にしたもの。読み込めない時は箱の車で走る。
+
+- 利用条件は「アプリに組み込み、モデル単体を取り出せない形式で配ること」。元データ(`model/`)や GLB などの汎用形式を、Git や公開ページに入れないこと
+- 作り直す時は、元データを `model/R35` に置いて `blender -b --factory-startup -P make_car.py -- model/R35/GTR+35.blend dist/car.bin`(約1分)
+
 ## 開発
 
 - `npm install` のあと `npm run build` で `dist/index.html` を作る
@@ -31,5 +38,6 @@ W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ�
 - `node update-wards.mjs` で、建物データの場所の一覧 `wards.json` を更新する
 - `python3 make_textures.py フォルダ` で、大きすぎる壁の写真を縮める(スマホのメモリ不足を防ぐため)
 - `./publish.sh [写真のフォルダ]` で、公開ページ(`gh-pages` ブランチ)に反映する
+- `GPU=1 node test.mjs drive` のように `GPU=1` をつけると、GPU で描いて速く確かめられる(Linux)
 - `npm test` は Google には接続せず、模擬の応答で確かめる
-- `main.js` が本体、`google.js` が Google の接続と回数管理、`terrain.js` が地面、`index.src.html` が画面
+- `main.js` が本体、`car.js` が車、`google.js` が Google の接続と回数管理、`terrain.js` が地面、`index.src.html` が画面

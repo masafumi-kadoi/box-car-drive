@@ -6,6 +6,7 @@ import { FAILED } from '3d-tiles-renderer/core';
 import { GoogleCloudAuthPlugin } from '3d-tiles-renderer/core/plugins';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { store } from './store.js';
+import { boxCar, loadCar } from './car.js';
 import { Terrain } from './terrain.js';
 import { GoogleRoot, usage } from './google.js';
 import WARDS from './wards.json';
@@ -33,32 +34,14 @@ function resize() {
   tiles?.setResolutionFromRenderer(camera, renderer);
 }
 
-// ---------- 箱の車(前 = +Z) ----------
-const HALF_L = 2.1, HALF_W = 0.95;
-const car = new THREE.Group();
-{
-  const box = (w, h, l, color, x, y, z) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), new THREE.MeshStandardMaterial({ color, roughness: .55 }));
-    m.position.set(x, y, z); car.add(m); return m;
-  };
-  box(1.9, 1.25, 4.2, 0xd8372a, 0, 1.0, 0);
-  box(1.6, .42, .06, 0x1c2a36, 0, 1.3, 2.1);
-  for (const s of [-1, 1]) {
-    box(.35, .2, .06, 0xfff6cf, s * .7, .8, 2.11);
-    box(.35, .2, .06, 0x5c0d08, s * .7, .9, -2.11);
-  }
-  const wheel = new THREE.CylinderGeometry(.42, .42, .3, 18).rotateZ(Math.PI / 2);
-  const mat = new THREE.MeshStandardMaterial({ color: 0x1b1d20 });
-  car.wheels = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([x, z]) => {
-    const pivot = new THREE.Group(), m = new THREE.Mesh(wheel, mat);
-    pivot.position.set(x * .95, .42, z * 1.35); pivot.add(m); car.add(pivot);
-    return { pivot, m, front: z > 0 };
-  });
-  const shade = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 4.9).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: .3, depthWrite: false }));
-  shade.position.y = .06; car.add(shade);
-  car.visible = false; scene.add(car);
-}
+// ---------- 車 ----------
+const PUB = 'https://masafumi-kadoi.github.io/box-car-drive/'; // 公開ページ
+const car = new THREE.Group(); car.visible = false; scene.add(car);
+let rig = boxCar(); car.add(rig.body);
+// R35 が届くまで、または読めなかった時は、箱の車のまま走る
+loadCar((location.protocol === 'file:' ? PUB : '') + 'car.bin', renderer)
+  .then(r => { car.remove(rig.body); rig = r; car.add(rig.body); })
+  .catch(e => console.warn('R35 を読み込めないため、箱の車で走ります', e));
 
 // ---------- 当たり判定(タイルごとに最初に必要になった時だけBVHを作る) ----------
 function lazyRaycast(raycaster, hits) {
@@ -94,7 +77,7 @@ class Nagoya {
 }
 // 壁の写真は1枚で最大8192四方あり、展開すると約270MBになってスマホが落ちる。
 // 2048を超えるものは展開せず、縮小済みの写真(make_textures.py で作成)を代わりに読む
-const TEX = 'https://masafumi-kadoi.github.io/box-car-drive/tex/';
+const TEX = PUB + 'tex/';
 function textureKey(b) { // make_textures.py の key と同じ計算
   let h = 2166136261; const step = Math.max(1, b.length >> 10);
   for (let i = 0; i < b.length; i += step) h = Math.imul(h ^ b[i], 16777619);
@@ -309,8 +292,8 @@ function step(dt) {
   if (sgn) {
     const dir = along.clone().multiplyScalar(sgn);
     for (const s of [-1, 0, 1]) {
-      const o = d.pos.clone().addScaledVector(side, s * HALF_W).addScaledVector(d.up, 1.2);
-      const h = cast(o, dir, HALF_L + move + .1);
+      const o = d.pos.clone().addScaledVector(side, s * rig.halfW).addScaledVector(d.up, 1.2);
+      const h = cast(o, dir, rig.halfL + move + .1);
       if (!h || Math.abs(h.normal.y) > .6) continue;
       const n = V(h.normal.x, 0, h.normal.z).normalize(); if (n.dot(dir) > 0) n.negate();
       const into = -n.dot(dir); // 1 = 正面衝突
@@ -321,7 +304,7 @@ function step(dt) {
         d.heading += Math.sin(Math.atan2(-t.x, t.z) - d.heading) * ease(6, dt);
       }
       // 押し込まれていたら壁の外へ戻す
-      if (h.distance < HALF_L) travel.addScaledVector(n, Math.min(.15, HALF_L - h.distance));
+      if (h.distance < rig.halfL) travel.addScaledVector(n, Math.min(.15, rig.halfL - h.distance));
       break;
     }
   }
@@ -363,12 +346,12 @@ function poseCar(dt) {
   const d = drive, f = fwdOf(d.heading), x = d.up.clone().cross(f).normalize(), z = x.clone().cross(d.up);
   qTarget.setFromRotationMatrix(mBasis.makeBasis(x, d.up, z));
   car.quaternion.slerp(qTarget, ease(25, dt)); car.position.copy(d.pos);
-  spin += d.speed * dt / .42;
-  for (const w of car.wheels) { w.m.rotation.x = spin; if (w.front) w.pivot.rotation.y = -d.steer * .45; }
+  spin += d.speed * dt / rig.radius;
+  for (const w of rig.wheels) { w.m.rotation.x = spin; if (w.front) w.pivot.rotation.y = -d.steer * .45; }
 }
 
 // ---------- カメラ ----------
-const CAMS = [{ back: 9, up: 3.6 }, { back: 22, up: 11 }, { back: 0, up: 1.75 }];
+const CAMS = [{ back: 9, up: 3.6 }, { back: 22, up: 11 }, { back: 0 }];
 let cam = 0, snapCam = true, look = { yaw: 0, pitch: 0, idle: 9 }, camHeading = 0;
 function poseCamera(dt) {
   const d = drive, c = CAMS[cam];
@@ -378,7 +361,7 @@ function poseCamera(dt) {
   camHeading = snapCam || !c.back ? d.heading : camHeading + diff * ease(5, dt);
   const f = fwdOf(camHeading + look.yaw);
   if (!c.back) {
-    camera.position.copy(d.pos).addScaledVector(d.up, c.up).addScaledVector(fwdOf(d.heading), 2.3);
+    camera.position.copy(d.pos).addScaledVector(d.up, rig.eye.up).addScaledVector(fwdOf(d.heading), rig.eye.fwd);
     const t = f.multiplyScalar(20); t.y = -look.pitch * 20;
     const slope = fwdOf(d.heading); t.y += -slope.dot(d.up) * 20;
     camera.lookAt(t.add(camera.position));
