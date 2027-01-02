@@ -7,7 +7,7 @@ import { GoogleCloudAuthPlugin } from '3d-tiles-renderer/core/plugins';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { store } from './store.js';
 import { Terrain } from './terrain.js';
-import { boxCar, loadCar, poseRig } from './car.js';
+import { boxCar, loadCar, poseRig, makeFlames } from './car.js';
 import { GoogleRoot, usage } from './google.js';
 import WARDS from './wards.json';
 
@@ -269,7 +269,7 @@ function spawn(cx, cz) {
 
 // ---------- 運転 ----------
 const newDrive = () => ({ pos: V(), heading: 0, speed: 0, vy: 0, steer: 0, up: V(0, 1, 0), grounded: false,
-  fly: null, lift: 0, floor: 0, bank: 0, pitch: 0 }); // fly: null = 走行、'air' = 飛行、'land' = 着陸中
+  fly: null, lift: 0, floor: 0, base: 0, bank: 0, pitch: 0, pull: 0, throttle: 0 }); // fly: null = 走行、'air' = 飛行、'land' = 着陸中
 let drive = newDrive(), mode = 'idle';
 const input = {};
 // 最高速度(km/h)。画面の「速度」で変える。高くした時は加速も同じ割合で強くして、届くまでの時間を変えない
@@ -299,10 +299,12 @@ function hitWalls(d, side, dir, sgn, move, travel, dt) {
 
 // ---------- 飛行 ----------
 // 地図は走行と同じものを使い続ける。Googleの回数(root.json の取得)は飛んでも増えない
+// 操作は飛行機ゲーム式: 下で機首を上げ、上で下げる。左右で傾けて曲がる。出力は離しても保つ
 function toggleFly() {
   const d = drive; if (mode !== 'drive') return;
-  if (d.fly === 'air') d.fly = 'land';
-  else { if (!d.fly) { d.lift = 1.6; d.floor = d.pos.y; } d.fly = 'air'; } // 押しただけで、少し浮き上がる
+  if (d.fly === 'air') { d.fly = 'land'; d.throttle = 0; return; }
+  if (!d.fly) { d.lift = 1.6; d.floor = d.base = d.pos.y; d.pitch = d.bank = 0; } // まず真上へ浮く
+  d.throttle = clamp(d.speed * 3.6 / limit.air, .35, 1); d.fly = 'air';
 }
 // 着陸中、車体が壁に埋まらない所まで横へよける量
 function awayFromWalls(d, k) {
@@ -314,36 +316,46 @@ function awayFromWalls(d, k) {
   }
   return push;
 }
+const CLIMB = 65 * DEG; // 機首の角度の限界
 function flyStep(d, dt) {
-  const google = kind === 'google', top = limit.air / 3.6 * (input.boost ? 1.8 : 1), power = Math.max(1, limit.air / 320), ceiling = google ? 1500 : 600;
-  const gas = (input.up ? 1 : 0) - (input.down ? 1 : 0), rise = (input.rise || input.brake ? 1 : 0) - (input.sink ? 1 : 0);
-  if (rise > 0) d.fly = 'air';
-  const landing = d.fly === 'land', height = d.pos.y - d.floor;
-  if (gas > 0 && !landing) d.speed += (d.speed < 0 ? 30 : 24 * power * Math.max(0, 1 - d.speed / top)) * dt;
-  else if (gas < 0) d.speed = Math.max(-10, d.speed - (d.speed > 0 ? 35 : 8) * dt);
-  const drag = landing ? 22 : (gas ? 0 : 1.5) + (d.speed > top ? 15 : 0);
-  d.speed -= Math.sign(d.speed) * Math.min(Math.abs(d.speed), drag * dt);
-  d.lift = rise ? 0 : Math.max(0, d.lift - dt);
-  let vy = landing ? -clamp(height * .7, 1.5, 35) : d.lift ? 7 : rise * (input.boost ? 45 : 22);
-  if (height > ceiling) vy = Math.min(vy, 0);
-  d.vy += (vy - d.vy) * ease(3, dt);
+  const landing = d.fly === 'land', power = Math.max(1, limit.air / 320), ceiling = kind === 'google' ? 1500 : 600, burner = input.boost && !landing;
+  const pull = landing ? 0 : (input.down ? 1 : 0) - (input.up ? 1 : 0);
+  if (!landing) d.throttle = clamp(d.throttle + ((input.more ? 1 : 0) - (input.less ? 1 : 0)) * .6 * dt, 0, 1);
+  // 出力に見合う速さへ近づく。上りでは少し遅く、下りでは少し速くなる
+  const want = limit.air / 3.6 * (burner ? 1.8 : d.throttle) * (input.brake ? .3 : 1);
+  d.speed += clamp((want - d.speed) * 1.5, landing ? -22 : input.brake ? -45 : -15 * power, (burner ? 48 : 24) * power) * dt;
+  if (!landing && d.speed > 5) d.speed -= 9.8 * Math.sin(d.pitch) * .5 * dt;
+
+  // 機首は押している間だけ動き、離すとゆっくり水平に戻る
+  d.pull += (pull - d.pull) * ease(6, dt);
+  d.pitch = clamp(d.pitch + d.pull * 60 * DEG * dt, -CLIMB, CLIMB);
+  if (!pull) d.pitch *= 1 - ease(landing ? 3 : .9, dt);
   d.steer += (((input.right ? 1 : 0) - (input.left ? 1 : 0)) - d.steer) * ease(5, dt);
-  d.heading += d.steer * 1.1 / (1 + Math.abs(d.speed) / 90) * dt;
-  d.bank += (d.steer * (.12 + .5 * Math.min(1, Math.abs(d.speed) / 50)) - d.bank) * ease(5, dt);
-  d.pitch += (Math.atan2(d.vy, Math.max(25, Math.abs(d.speed))) * .6 - d.pitch) * ease(5, dt);
+  const fast = Math.min(1, Math.abs(d.speed) / 50);
+  d.bank += (d.steer * (.15 + .85 * fast) - d.bank) * ease(4, dt);
+  d.heading += d.steer * 1.1 / (1 + Math.abs(d.speed) / 90) * (1 + .5 * Math.max(0, d.pull)) * dt; // 傾けて機首を上げると、急に曲がる
+
+  // 高さの基準はなめらかに追う。真下の屋上や段差で、機体が上下しないようにする
+  d.base += (d.floor - d.base) * ease(.8, dt);
+  const height = d.pos.y - d.floor;
+  d.lift = landing ? 0 : Math.max(0, d.lift - dt);
+  let vy = landing ? -clamp(height * .7, 1.5, 35) : Math.sin(d.pitch) * Math.max(15, Math.abs(d.speed)) + (d.lift ? 11 : 0);
+  if (vy > 0) vy *= clamp((ceiling - (d.pos.y - d.base)) / 60, 0, 1);
+  else if (!landing) vy = Math.max(vy, -Math.max(0, height - 1.5) * 2.5); // 地面の近くでは、ふわりと止まる
+  d.vy += (vy - d.vy) * ease(landing ? 3 : 5, dt);
   d.up.lerp(UP, ease(6, dt)).normalize(); d.grounded = false;
 
-  const fwd = fwdOf(d.heading), side = V(fwd.z, 0, -fwd.x), sgn = Math.sign(d.speed), travel = fwd.clone().multiplyScalar(d.speed * dt);
-  if (sgn) hitWalls(d, side, fwd.clone().multiplyScalar(sgn), sgn, Math.abs(d.speed) * dt, travel, dt);
+  const fwd = fwdOf(d.heading), side = V(fwd.z, 0, -fwd.x), sgn = Math.sign(d.speed), ground = d.speed * (landing ? 1 : Math.cos(d.pitch)) * dt, travel = fwd.clone().multiplyScalar(ground);
+  if (sgn) hitWalls(d, side, fwd.clone().multiplyScalar(sgn), sgn, Math.abs(ground), travel, dt);
   if (landing) travel.add(awayFromWalls(d, ease(6, dt)));
   d.pos.add(travel);
   if (d.vy > 0 && cast(d.pos.clone().addScaledVector(UP, 1.2), UP, 1 + d.vy * dt)) d.vy = 0; // 橋などの下
-  d.pos.y += d.vy * dt;
-  // 真下の面。地図の読み込みが追いつかない所では、前の高さのままにする
-  const below = groundAt(d.pos.x, d.pos.z, d.pos.y + 2, 3000) ?? groundAt(d.pos.x, d.pos.z, d.pos.y + 300, 300);
+  const from = d.pos.y + 2; d.pos.y += d.vy * dt;
+  // 真下の面。動く前の高さから調べ、急降下でも突き抜けない。地図の読み込みが追いつかない所では、前の高さのままにする
+  const below = groundAt(d.pos.x, d.pos.z, Math.max(from, d.pos.y + 2), 3000) ?? groundAt(d.pos.x, d.pos.z, d.pos.y + 300, 300);
   if (below) d.floor = below.point.y;
-  if (landing && d.pos.y - d.floor < .7) { d.fly = null; d.vy = Math.max(d.vy, -2); d.bank = d.pitch = 0; }
-  else if (d.pos.y < d.floor + .6) { d.pos.y = Math.max(d.floor, d.pos.y + (d.floor + .6 - d.pos.y) * ease(18, dt)); d.vy = Math.max(0, d.vy); }
+  if (landing && d.pos.y - d.floor < .7) { d.fly = null; d.vy = Math.max(d.vy, -2); d.bank = d.pitch = d.pull = 0; }
+  else if (d.pos.y < d.floor + .6) { d.pos.y = Math.max(d.floor + .1, d.pos.y + (d.floor + .6 - d.pos.y) * ease(8, dt)); d.vy = Math.max(0, d.vy); d.pitch = Math.max(0, d.pitch); }
 }
 
 function step(dt) {
@@ -401,6 +413,8 @@ function step(dt) {
 
 const mBasis = new THREE.Matrix4(), qTarget = new THREE.Quaternion();
 const qTilt = new THREE.Quaternion(), tilt = new THREE.Euler();
+const { group: jets, set: flame } = makeFlames(); car.add(jets);
+let burn = 0; // アフターバーナー(走行中はターボ)の炎の強さ
 let spin = 0, wings = 0; // wings: タイヤの変形の進み具合(1 = 飛ぶ形)
 function poseCar(dt) {
   const d = drive, f = fwdOf(d.heading), x = d.up.clone().cross(f).normalize(), z = x.clone().cross(d.up);
@@ -412,6 +426,7 @@ function poseCar(dt) {
   wings += clamp(open - wings, -dt / .7, dt / .7);
   if (!d.fly) spin += d.speed * dt / rig.radius;
   poseRig(rig, wings, spin, d.steer);
+  burn += ((input.boost && (d.fly === 'air' || !d.fly && input.up) ? 1 : 0) - burn) * ease(10, dt); flame(burn);
   // 影は真下の面に落とす。飛んでいる時の高さの目安になる
   if (d.fly) { shade.position.set(d.pos.x, d.floor + .15, d.pos.z); shade.quaternion.setFromAxisAngle(UP, -d.heading); }
   else { shade.position.copy(d.pos).addScaledVector(d.up, .06); shade.quaternion.copy(car.quaternion); }
@@ -420,6 +435,7 @@ function poseCar(dt) {
 
 // ---------- カメラ ----------
 const CAMS = [{ back: 9, up: 3.6 }, { back: 22, up: 11 }, { back: 0, up: 0 }];
+const camOff = V(), camUp = V(0, 1, 0); let camPitch = 0; // カメラは車からのずれで覚える。速さやコマ落ちで車との距離が揺れない
 let cam = 0, snapCam = true, look = { yaw: 0, pitch: 0, idle: 9 }, camHeading = 0;
 function poseCamera(dt) {
   const d = drive, far = 1 + wings * .35, c = { back: CAMS[cam].back * far, up: CAMS[cam].up * (CAMS[cam].back ? far : 1) };
@@ -427,15 +443,18 @@ function poseCamera(dt) {
   if (!dragging && look.idle > 1.5 && Math.abs(d.speed) > 2) { look.yaw *= 1 - ease(3, dt); look.pitch *= 1 - ease(3, dt); }
   const diff = Math.atan2(Math.sin(d.heading - camHeading), Math.cos(d.heading - camHeading));
   camHeading = snapCam || !c.back ? d.heading : camHeading + diff * ease(5, dt);
+  camPitch = snapCam ? 0 : camPitch + ((d.fly === 'air' ? d.pitch : 0) - camPitch) * ease(4, dt);
   const f = fwdOf(camHeading + look.yaw);
+  camUp.lerp(V(0, 1, 0).applyAxisAngle(fwdOf(d.heading), d.fly ? d.bank * (c.back ? .3 : 1) : 0), snapCam ? 1 : ease(5, dt)).normalize(); camera.up.copy(camUp);
+  const fov = 60 + 14 * burn; if (Math.abs(camera.fov - fov) > .05) { camera.fov = fov; camera.updateProjectionMatrix(); }
   if (!c.back) {
     camera.position.copy(d.pos).addScaledVector(d.up, rig.eye.up).addScaledVector(fwdOf(d.heading), rig.eye.fwd);
     const t = f.multiplyScalar(20); t.y = -look.pitch * 20;
-    const slope = fwdOf(d.heading); t.y += -slope.dot(d.up) * 20;
+    const slope = fwdOf(d.heading); t.y += -slope.dot(d.up) * 20 + Math.tan(camPitch) * 20;
     camera.lookAt(t.add(camera.position));
   } else {
     const head = d.pos.clone().addScaledVector(UP, 1.9);
-    const r = Math.hypot(c.back, c.up), p = clamp(Math.atan2(c.up, c.back) + look.pitch, .03, 1.45);
+    const r = Math.hypot(c.back, c.up), p = clamp(Math.atan2(c.up, c.back) + look.pitch - camPitch * .8, d.fly ? -.9 : .03, 1.45);
     const dir = f.multiplyScalar(-Math.cos(p)); dir.y = Math.sin(p);
     // 建物の中にカメラを入れない。すぐ後ろが壁なら、見下ろす角度へ上げる
     let dist = 0, back = null;
@@ -446,7 +465,8 @@ function poseCamera(dt) {
       if (dist > r * .6) break;
     }
     const want = head.clone().addScaledVector(back ?? dir, Math.max(1.5, dist));
-    if (snapCam) camera.position.copy(want); else camera.position.lerp(want, ease(14, dt));
+    want.sub(d.pos); if (snapCam) camOff.copy(want); else camOff.lerp(want, ease(8, dt));
+    camera.position.copy(d.pos).add(camOff);
     camera.lookAt(head);
   }
   snapCam = false;
@@ -539,7 +559,7 @@ $('bTop').onclick = e => { const t = $('tune'); t.hidden = !t.hidden; e.target.s
 $('bFly').onclick = e => { toggleFly(); hud(1); e.target.blur(); };
 $('bReset').onclick = e => { reset(); e.target.blur(); }; $('bCam').onclick = e => { nextCam(); e.target.blur(); };
 
-const KEYS = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', Space: 'brake', KeyE: 'rise', KeyQ: 'sink', ShiftLeft: 'boost', ShiftRight: 'boost' };
+const KEYS = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', Space: 'brake', KeyE: 'more', KeyQ: 'less', ShiftLeft: 'boost', ShiftRight: 'boost' };
 addEventListener('keydown', e => {
   if (!$('panel').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (KEYS[e.code]) { input[KEYS[e.code]] = true; e.preventDefault(); }
@@ -565,18 +585,19 @@ function hud(dt) {
   $('speed').textContent = Math.round(Math.abs(drive.speed) * 3.6);
   const air = !!drive.fly; document.body.classList.toggle('air', air);
   $('bFly').textContent = drive.fly === 'air' ? '着陸' : '飛ぶ';
-  if (air) $('alt').textContent = `高度 ${Math.max(0, Math.round(drive.pos.y - drive.floor))} m`;
+  if (air) $('alt').textContent = `高度 ${Math.max(0, Math.round(drive.pos.y - drive.base))} m`;
+  if (air) $('power').textContent = drive.fly === 'land' ? '着陸中' : input.boost ? 'アフターバーナー' : `出力 ${Math.round(drive.throttle * 100)}%`;
   if (mode === 'drive') { const { lat, lon } = locate(); $('pos').textContent = `${(lat / DEG).toFixed(5)}, ${(lon / DEG).toFixed(5)}`; }
   if (kind === 'google') $('attr').textContent = tiles.getAttributions([]).filter(a => a.type === 'string').map(a => a.value).join('; ');
 }
 
 const STEP = 1 / 60;
-let last = performance.now(), acc = 0, orbit = 0;
+let last = performance.now(), orbit = 0;
 function frame(now) {
   const dt = Math.min(.1, (now - last) / 1000); last = now;
   if (mode === 'loading') updateLoading(dt);
   if (mode === 'drive') {
-    if ($('panel').hidden) { acc += dt; while (acc >= STEP) { step(STEP); acc -= STEP; } }
+    if ($('panel').hidden) { const n = Math.ceil(dt / STEP - .01); for (let i = 0; i < n; i++) step(dt / n); } // 画面の更新にぴったり合わせ、揺れを防ぐ
     rebase(); poseCar(dt); poseCamera(dt);
     if (kind !== 'google') { const { lat, lon } = locate(); terrain.update(lat, lon, prepare); }
   } else if (mode === 'idle') {

@@ -84,3 +84,15 @@ export async function loadCar(url, renderer) {
   });
   return { body, wheels, radius: .36, halfL: 2.39, halfW: 1.08, eye: { up: 1.2, fwd: .75 } };
 }
+
+// 排気口から出る炎。set(0〜1) で強さを変える
+export function makeFlames() {
+  const group = new THREE.Group(), cones = [];
+  for (const x of [-.61, -.52, .52, .61]) for (const [r, l, color, o] of [[.11, 2, 0xff6a1a, .45], [.07, 1.3, 0x7fc8ff, .8]]) {
+    const geo = new THREE.ConeGeometry(r, l, 12, 1, true).rotateX(-Math.PI / 2).translate(0, 0, -l / 2);
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    m.position.set(x, .44, -2.3); group.add(m); cones.push(m);
+  }
+  const set = k => { group.visible = k > .02; for (const m of cones) m.scale.set(.6 + .4 * k, .6 + .4 * k, k * (.8 + .35 * Math.random())); };
+  set(0); return { group, set };
+}
