@@ -33,22 +33,26 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-weight:600;padding:0;mar
 #keys{position:fixed;left:20px;bottom:44px;color:#fff;text-shadow:0 1px 4px #000a;font-size:13px;pointer-events:none;max-width:calc(100vw - 260px)}
 #msg{position:fixed;left:50%;top:72px;transform:translateX(-50%);background:#14202be0;color:#fff;padding:8px 16px;border-radius:6px;max-width:90vw}
 #credit{position:fixed;left:0;right:0;bottom:0;padding:3px 10px;background:#14202bb0;color:#fff;font-size:11px}#credit a{color:#fff}
+#bar #bFly{background:var(--go);color:#fff;font-weight:700;min-width:60px}
+#alt{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+body:not(.air) .air,body.air .road{display:none!important}
 #pad{display:none}
-#pad button{position:fixed;width:68px;height:68px;border:0;border-radius:50%;background:#ffffffc8;font-size:22px;touch-action:none;user-select:none;-webkit-user-select:none}
+#pad button{position:fixed;width:68px;height:68px;border:0;border-radius:50%;background:#ffffffc8;font-size:22px;touch-action:none;user-select:none;-webkit-user-select:none}#pad .air{font-size:15px;font-weight:700}
 @media (pointer:coarse){#pad{display:block}#keys{display:none}#hud{right:auto;left:16px;top:60px;bottom:auto;text-align:left}#msg{top:150px;width:max-content}#speed{font-size:44px}}
 @media (max-width:520px){#panel{left:16px;top:16px;max-height:calc(100dvh - 32px)}}
 </style></head><body>
-<div id="hud" hidden><div><span id="speed">0</span> km/h</div><div id="pos"></div></div>
-<div id="keys" hidden>W/S・↑↓ 走る/バック　A/D・←→ ハンドル　Space ブレーキ　Shift 加速　C 視点　R 復帰　ドラッグで見回す</div>
-<div id="bar" hidden><button id="bCam">視点</button><button id="bReset">復帰</button><button id="bPlace">場所を変える</button></div>
+<div id="hud" hidden><div><span id="speed">0</span> km/h</div><div id="alt" class="air"></div><div id="pos"></div></div>
+<div id="keys" hidden><span class="road">W/S・↑↓ 走る/バック　A/D・←→ ハンドル　Space ブレーキ　Shift 加速　F 飛ぶ　C 視点　R 復帰　ドラッグで見回す</span><span class="air">W/S・↑↓ 加速/減速　A/D・←→ 旋回　Space・E 上昇　Q 下降　Shift 高速　F 着陸　C 視点　R 地上へ戻る　ドラッグで見回す</span></div>
+<div id="bar" hidden><button id="bFly">飛ぶ</button><button id="bCam">視点</button><button id="bReset">復帰</button><button id="bPlace">場所を変える</button></div>
 <div id="pad" hidden>
 <button data-k="left" aria-label="左" style="left:16px;bottom:60px">◀</button><button data-k="right" aria-label="右" style="left:96px;bottom:60px">▶</button>
-<button data-k="up" aria-label="アクセル" style="right:16px;bottom:116px">▲</button><button data-k="down" aria-label="ブレーキ・バック" style="right:92px;bottom:60px">▼</button></div>
+<button data-k="up" aria-label="アクセル" style="right:16px;bottom:116px">▲</button><button data-k="down" aria-label="ブレーキ・バック" style="right:92px;bottom:60px">▼</button>
+<button data-k="rise" class="air" style="right:16px;bottom:194px">上昇</button><button data-k="sink" class="air" style="right:92px;bottom:138px">下降</button></div>
 <div id="msg" role="status" hidden></div>
 <div id="note" role="status" hidden><span id="noteText"></span><button id="noteClose" aria-label="閉じる">×</button></div>
 <div id="credit"><span id="creditG" hidden><b translate="no">Google Maps</b> <span id="attr"></span>(車はこのアプリの独自モデル、ほかの3D表示は Google Maps のデータ)</span><span id="creditN">出典: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">3D都市モデル(Project PLATEAU)名古屋市</a>(国土交通省)を加工して作成 / <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>(写真・標高)を加工して作成</span></div>
 <form id="panel">
-<h1>箱車ドライブ</h1><p>3D地図の中を、箱の車で走ります。通信量が多いので、Wi-Fiをおすすめします。</p>
+<h1>箱車ドライブ</h1><p>3D地図の中を、空飛ぶ車「トビウオ」で走ります。Fキーか「飛ぶ」ボタンで空へ。通信量が多いので、Wi-Fiをおすすめします。</p>
 <div id="err" role="alert" hidden></div>
 <fieldset><legend>地図</legend>
 <label class="check"><input type="radio" name="map" id="mapG" value="google">Googleの3D地図(APIキーが必要)</label>
