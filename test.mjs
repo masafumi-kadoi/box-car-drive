@@ -47,7 +47,8 @@ async function drive() {
   await run(p, ['brake'], 4); assert(Math.abs((await state(p)).v) < .1, '止まる');
   const h0 = (await state(p)).h; await run(p, ['up', 'right'], 2); let s = await state(p); assert(s.h > h0 + .1 && s.g, '右へ曲がる');
   await p.keyboard.press('f'); await p.waitForTimeout(1500); await p.keyboard.down('s'); await p.waitForTimeout(2000); await p.keyboard.up('s'); const up = await p.evaluate(() => [__t.drive.fly, __t.drive.pos.y - __t.drive.floor]); assert(up[0] === 'air' && up[1] > 8, 'Fキーで飛ぶ'); await p.keyboard.down('Shift'); await p.keyboard.down('d'); await p.waitForTimeout(1500); await p.screenshot({ path: '.tmp/fly-sakae.png' }); await p.keyboard.up('Shift'); await p.keyboard.up('d');
-  await p.keyboard.press('f'); await run(p, [], 30); assert(await p.evaluate(() => !__t.drive.fly && __t.drive.grounded), 'Fキーで着陸');
+  await p.keyboard.press('f'); await p.waitForFunction(() => !__t.drive.fly && __t.drive.grounded, null, { timeout: 60000 }); // Fキーで着陸。速いので、地図を読みながら実時間で降ろす
+ 
   await p.keyboard.press('r'); await run(p, [], 1);
   // 周囲の壁を1つ探し、正面から突っ込む
   const wall = await p.evaluate(() => {
@@ -133,15 +134,23 @@ async function fly() {
   await p.evaluate(() => { __t.input.up = __t.input.left = false; }); assert(w1[1] > w0[1] + .5, '車輪が回る'); assert(w1[2] > .1 && w1[3] === 0, '前輪だけが左へ向く');
   // 最高速度: 変えるとすぐ効き、開き直しても残る
   await p.tap('#bTop'); const top = (id, v) => p.$eval(id, (r, v) => { r.value = v; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); }, v);
-  await top('#roadTop', 300); await top('#airTop', 1000); assert.match(await p.textContent('#airOut'), /1000 km/); await p.screenshot({ path: '.tmp/tune.png' });
-  const fast = await p.evaluate(() => { const d = __t.drive, r = []; for (const [fly, boost] of [[null, 0], [null, 1], ['air', 0], ['air', 1]]) { Object.assign(d, { fly, heading: 0, speed: 0, throttle: 1, pitch: 0, pull: 0 }); __t.input.up = !fly; __t.input.boost = !!boost; let m = 0; for (let i = 0; i < 2400; i++) { d.pos.set(0, fly ? 200 : 70, 0); d.grounded = !fly; d.vy = 0; d.up.set(0, 1, 0); __t.step(1 / 60); m = Math.max(m, d.speed * 3.6); } r.push(Math.round(m)); } __t.input.up = __t.input.boost = false; d.fly = null; return r; });
-  console.log('最高速度 走行/ターボ/飛行/ターボ', fast); [300, 562, 1000, 1800].forEach((v, i) => assert(fast[i] > v * .93 && fast[i] <= v + 1, '設定した最高速度まで出る'));
-  assert.equal(await p.evaluate(() => localStorage['boxdrive.top.air']), '1000'); await top('#roadTop', 144); await top('#airTop', 320); await p.tap('#bTop');
+  const speeds = () => p.evaluate(() => { const d = __t.drive, r = []; for (const [fly, boost] of [[null, 0], [null, 1], ['air', 0], ['air', 1]]) { Object.assign(d, { fly, heading: 0, speed: 0, throttle: 1, pitch: 0, pull: 0 }); __t.input.up = !fly; __t.input.boost = !!boost; let m = 0; for (let i = 0; i < 2400; i++) { d.pos.set(0, fly ? 200 : 70, 0); d.grounded = !fly; d.vy = 0; d.up.set(0, 1, 0); __t.step(1 / 60); m = Math.max(m, d.speed * 3.6); } r.push(Math.round(m)); } __t.input.up = __t.input.boost = false; d.fly = null; return r; });
+  const reach = async (...want) => { const fast = await speeds(); console.log('最高速度 走行/ターボ/飛行/アフターバーナー', fast); want.forEach((v, i) => assert(fast[i] > v * .93 && fast[i] <= v + 1, '設定した最高速度まで出る')); };
+  assert.equal(await p.textContent('#roadOut') + await p.textContent('#airOut'), '180 km/h(ターボ 340)1835 km/h(ターボ 2414)'); await reach(180, 340, 1835, 2414);
+  await top('#roadTop', 9999); await top('#airTop', 9999); assert.match(await p.textContent('#roadOut') + await p.textContent('#airOut'), /ターボ 490\).*ターボ 3529\)/); await p.screenshot({ path: '.tmp/tune.png' });
+  await reach(259, 490, 2683, 3529); assert.equal(await p.evaluate(() => localStorage['boxdrive.max.air']), '3529');
+  { // 最高速度でも、地面を突き抜けず、高度の上限を守り、十分に減速してから着地する
+    const r = await p.evaluate(() => { const d = __t.drive, fly = (o, keys, sec) => { Object.assign(d, { fly: 'air', heading: Math.PI, speed: 980, throttle: 1, pitch: 0, pull: 0, vy: 0, lift: 0, floor: 70, base: 70 }, o); for (const k of keys) __t.input[k] = true; let lo = 1e9, hi = 0, v = 0, t = 0; for (; t < sec * 60; t++) { d.pos.x = d.pos.z = -60; v = d.speed; __t.step(1 / 60); lo = Math.min(lo, d.pos.y); hi = Math.max(hi, d.pos.y); if (!d.fly) break; } for (const k of keys) __t.input[k] = false; return { 最低: lo, 最高: hi, 接地: v * 3.6, 秒: t / 60 }; };
+      d.pos.y = 500; const dive = fly({ pitch: -1.1 }, ['up', 'boost'], 4); d.pos.y = 100; const climb = fly({}, ['down', 'boost'], 12); d.pos.y = 85; const land = fly({ fly: 'land', throttle: 0 }, [], 40); return { dive, climb, land, down: !d.fly }; });
+    console.log('高速での飛行', r); assert(r.dive.最低 > 69.9, '急降下しても突き抜けない'); assert(r.climb.最高 - 70 > 1300 && r.climb.最高 - 70 < 1560, '高度の上限'); assert(r.down && r.land.接地 < 150, '減速してから着地する');
+  }
+  await top('#roadTop', 270); await top('#airTop', 421); await p.tap('#bTop');
   // 飛行: 浮く → 壁に当たる → 上を越える → 2km以上進む → 着陸。その間 Google の回数は増えない
   await p.tap('#bPlace'); await go(shibuya, 'google'); await p.evaluate(() => { __t.drive.heading = 0; }); await p.tap('#bFly');
   const level = (o = {}) => p.evaluate(o => { Object.assign(__t.drive, { throttle: 0, speed: 0, heading: 0, pitch: 0, pull: 0, vy: 0, lift: 0 }, o); }, o);
   await p.evaluate(() => { __t.drive.throttle = 0; }); await run(p, [], 3); s = await state(p); assert(s.y > 76 && s.y < 100, '浮き上がる ' + s.y); await p.waitForTimeout(1200);
   const fold = () => p.evaluate(() => __t.rig.wheels.map(w => +Math.abs(w.pivot.rotation.z * 180 / Math.PI).toFixed(1))); assert.deepEqual(await fold(), [90, 90, 90, 90], 'タイヤが90度倒れる');
+  assert(await p.evaluate(() => { const y = __t.rig.wheels.map(w => w.pivot.position.y); return y.every(v => Math.abs(v - .355) < .01); }), 'タイヤの中心は動かず、車体の下にはみ出ない');
   { // 出力ボタンは押している間だけ変わり、離すと保つ
     await p.evaluate(() => { Element.prototype.setPointerCapture = () => {}; }); const thr = () => p.evaluate(() => __t.drive.throttle), hold = async (k, ms) => { const b = p.locator(`[data-k=${k}]`); await b.dispatchEvent('pointerdown', { pointerId: 1 }); await p.waitForTimeout(ms); await b.dispatchEvent('pointerup', { pointerId: 1 }); };
     await hold('more', 700); const a = await thr(); assert(a > .2, '出力が上がる'); await p.waitForTimeout(200); assert.equal(await thr(), a, '離しても保つ'); await hold('less', 300); assert(await thr() < a, '出力が下がる');

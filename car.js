@@ -2,14 +2,12 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-// open: 0 = 走る形、1 = 飛ぶ形。飛ぶ時はタイヤを車体の下へ出しながら、進行方向を軸に90度倒して水平にする
+// open: 0 = 走る形、1 = 飛ぶ形。飛ぶ時はタイヤの中心を動かさず、その場で進行方向を軸に90度倒して水平にする
 export function poseRig(rig, open, spin, steer) {
-  const out = THREE.MathUtils.smoothstep(open, 0, .5), fold = THREE.MathUtils.smoothstep(open, .3, 1); // 先に出してから倒し、車体に当てない
+  const fold = THREE.MathUtils.smoothstep(open, 0, 1);
   for (const w of rig.wheels) {
-    w.at ??= w.pivot.position.clone(); const s = Math.sign(w.at.x);
     w.m.rotation.x = spin;
-    w.pivot.rotation.set(0, w.front ? -steer * .45 * (1 - out) : 0, -s * fold * Math.PI / 2, 'ZYX');
-    w.pivot.position.set(w.at.x + s * .2 * out, w.at.y - .36 * out, w.at.z);
+    w.pivot.rotation.set(0, w.front ? -steer * .45 * (1 - fold) : 0, -Math.sign(w.pivot.position.x) * fold * Math.PI / 2, 'ZYX');
   }
 }
 

@@ -272,9 +272,11 @@ const newDrive = () => ({ pos: V(), heading: 0, speed: 0, vy: 0, steer: 0, up: V
   fly: null, lift: 0, floor: 0, base: 0, bank: 0, pitch: 0, pull: 0, throttle: 0 }); // fly: null = 走行、'air' = 飛行、'land' = 着陸中
 let drive = newDrive(), mode = 'idle';
 const input = {};
-// 最高速度(km/h)。画面の「速度」で変える。高くした時は加速も同じ割合で強くして、届くまでの時間を変えない
-const RANGE = { road: [60, 300, 144], air: [100, 1000, 320] }, limit = {};
-for (const k in RANGE) { const [lo, hi, std] = RANGE[k]; limit[k] = clamp(+store.get('boxdrive.top.' + k) || std, lo, hi); }
+// 最高速度(km/h)。画面の「速度」で、ターボ(アフターバーナー)中の最高速度 limit を変える。通常の最高速度 normal は同じ割合で変わる
+// 高くした時は加速も同じ割合で強くして、届くまでの時間を変えない
+const RANGE = { road: { min: 110, max: 490, step: 10, turbo: 340, normal: 180 }, air: { min: 200, max: 3529, step: 1, turbo: 2414, normal: 1835 } }, limit = {};
+for (const k in RANGE) { const r = RANGE[k]; limit[k] = clamp(+store.get('boxdrive.max.' + k) || r.turbo, r.min, r.max); }
+const normal = k => limit[k] * RANGE[k].normal / RANGE[k].turbo;
 const fwdOf = h => V(-Math.sin(h), 0, Math.cos(h));
 
 // 壁に当たったら、正面なら跳ね返り、斜めなら沿って進む。dir は進む向き、sgn は前進か後退か
@@ -304,7 +306,8 @@ function toggleFly() {
   const d = drive; if (mode !== 'drive') return;
   if (d.fly === 'air') { d.fly = 'land'; d.throttle = 0; return; }
   if (!d.fly) { d.lift = 1.6; d.floor = d.base = d.pos.y; d.pitch = d.bank = 0; } // まず真上へ浮く
-  d.throttle = clamp(d.speed * 3.6 / limit.air, .35, 1); d.fly = 'air';
+  d.throttle = clamp(Math.max(112, d.speed * 3.6) / normal('air'), 0, 1); // 街なかで急に飛び出さないよう、ゆっくり始める
+  d.fly = 'air';
 }
 // 着陸中、車体が壁に埋まらない所まで横へよける量
 function awayFromWalls(d, k) {
@@ -318,12 +321,12 @@ function awayFromWalls(d, k) {
 }
 const CLIMB = 65 * DEG; // 機首の角度の限界
 function flyStep(d, dt) {
-  const landing = d.fly === 'land', power = Math.max(1, limit.air / 320), ceiling = kind === 'google' ? 1500 : 600, burner = input.boost && !landing;
+  const landing = d.fly === 'land', power = Math.max(1, normal('air') / 320), ceiling = kind === 'google' ? 1500 : 600, burner = input.boost && !landing;
   const pull = landing ? 0 : (input.down ? 1 : 0) - (input.up ? 1 : 0);
   if (!landing) d.throttle = clamp(d.throttle + ((input.more ? 1 : 0) - (input.less ? 1 : 0)) * .6 * dt, 0, 1);
   // 出力に見合う速さへ近づく。上りでは少し遅く、下りでは少し速くなる
-  const want = limit.air / 3.6 * (burner ? 1.8 : d.throttle) * (input.brake ? .3 : 1);
-  d.speed += clamp((want - d.speed) * 1.5, landing ? -22 : input.brake ? -45 : -15 * power, (burner ? 48 : 24) * power) * dt;
+  const want = (burner ? limit.air : normal('air') * d.throttle) / 3.6 * (input.brake ? .3 : 1);
+  d.speed += clamp((want - d.speed) * 1.5, (landing ? -22 : input.brake ? -45 : -15) * power, (burner ? 48 : 24) * power) * dt;
   if (!landing && d.speed > 5) d.speed -= 9.8 * Math.sin(d.pitch) * .5 * dt;
 
   // 機首は押している間だけ動き、離すとゆっくり水平に戻る
@@ -333,14 +336,14 @@ function flyStep(d, dt) {
   d.steer += (((input.right ? 1 : 0) - (input.left ? 1 : 0)) - d.steer) * ease(5, dt);
   const fast = Math.min(1, Math.abs(d.speed) / 50);
   d.bank += (d.steer * (.15 + .85 * fast) - d.bank) * ease(4, dt);
-  d.heading += d.steer * 1.1 / (1 + Math.abs(d.speed) / 90) * (1 + .5 * Math.max(0, d.pull)) * dt; // 傾けて機首を上げると、急に曲がる
+  d.heading += d.steer * Math.max(.3, 1.1 / (1 + Math.abs(d.speed) / 90)) * (1 + .5 * Math.max(0, d.pull)) * dt; // 傾けて機首を上げると、急に曲がる
 
   // 高さの基準はなめらかに追う。真下の屋上や段差で、機体が上下しないようにする
   d.base += (d.floor - d.base) * ease(.8, dt);
   const height = d.pos.y - d.floor;
   d.lift = landing ? 0 : Math.max(0, d.lift - dt);
-  let vy = landing ? -clamp(height * .7, 1.5, 35) : Math.sin(d.pitch) * Math.max(15, Math.abs(d.speed)) + (d.lift ? 11 : 0);
-  if (vy > 0) vy *= clamp((ceiling - (d.pos.y - d.base)) / 60, 0, 1);
+  let vy = landing ? -clamp(height * .7, 1.5, 35) * clamp(60 / Math.abs(d.speed), 0, 1) ** 2 : Math.sin(d.pitch) * Math.max(15, Math.abs(d.speed)) + (d.lift ? 11 : 0);
+  if (vy > 0) vy *= clamp((ceiling - (d.pos.y - d.base)) / Math.max(60, d.speed * .6), 0, 1);
   else if (!landing) vy = Math.max(vy, -Math.max(0, height - 1.5) * 2.5); // 地面の近くでは、ふわりと止まる
   d.vy += (vy - d.vy) * ease(landing ? 3 : 5, dt);
   d.up.lerp(UP, ease(6, dt)).normalize(); d.grounded = false;
@@ -354,13 +357,14 @@ function flyStep(d, dt) {
   // 真下の面。動く前の高さから調べ、急降下でも突き抜けない。地図の読み込みが追いつかない所では、前の高さのままにする
   const below = groundAt(d.pos.x, d.pos.z, Math.max(from, d.pos.y + 2), 3000) ?? groundAt(d.pos.x, d.pos.z, d.pos.y + 300, 300);
   if (below) d.floor = below.point.y;
+  else if (landing) { d.pos.y = from - 2; d.vy = 0; return; } // 地面が届くまで、降りずに待つ
   if (landing && d.pos.y - d.floor < .7) { d.fly = null; d.vy = Math.max(d.vy, -2); d.bank = d.pitch = d.pull = 0; }
   else if (d.pos.y < d.floor + .6) { d.pos.y = Math.max(d.floor + .1, d.pos.y + (d.floor + .6 - d.pos.y) * ease(8, dt)); d.vy = Math.max(0, d.vy); d.pitch = Math.max(0, d.pitch); }
 }
 
 function step(dt) {
   if (drive.fly) return flyStep(drive, dt);
-  const d = drive, top = limit.road / 3.6 * (input.boost ? 1.875 : 1), power = Math.max(1, limit.road / 144);
+  const d = drive, top = (input.boost ? limit.road : normal('road')) / 3.6, power = Math.max(1, normal('road') / 144);
   const gas = (input.up ? 1 : 0) - (input.down ? 1 : 0);
   if (d.grounded) {
     if (gas > 0) d.speed += (d.speed < 0 ? 22 : 11 * power * Math.max(0, 1 - d.speed / top)) * dt * (input.boost ? 1.8 : 1);
@@ -550,10 +554,10 @@ $('panel').onsubmit = e => {
 $('bPlace').onclick = () => showPanel(true);
 const reset = () => { if (mode === 'drive') spawn(drive.pos.x, drive.pos.z); };
 const nextCam = () => { cam = (cam + 1) % CAMS.length; snapCam = true; };
-const showLimit = k => { $(k + 'Out').textContent = `${limit[k]} km/h(ターボ ${Math.round(limit[k] * (k === 'air' ? 1.8 : 1.875))})`; };
+const showLimit = k => { $(k + 'Out').textContent = `${Math.round(normal(k))} km/h(ターボ ${limit[k]})`; };
 for (const k in RANGE) {
-  const r = $(k + 'Top'); [r.min, r.max] = RANGE[k]; r.step = 10; r.value = limit[k]; showLimit(k);
-  r.oninput = () => { limit[k] = +r.value; showLimit(k); }; r.onchange = () => { store.set('boxdrive.top.' + k, limit[k]); r.blur(); };
+  const r = $(k + 'Top'); r.min = RANGE[k].min; r.max = RANGE[k].max; r.step = RANGE[k].step; r.value = limit[k]; showLimit(k);
+  r.oninput = () => { limit[k] = +r.value; showLimit(k); }; r.onchange = () => { store.set('boxdrive.max.' + k, limit[k]); r.blur(); };
 }
 $('bTop').onclick = e => { const t = $('tune'); t.hidden = !t.hidden; e.target.setAttribute('aria-expanded', !t.hidden); e.target.blur(); };
 $('bFly').onclick = e => { toggleFly(); hud(1); e.target.blur(); };
