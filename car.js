@@ -1,83 +1,86 @@
-// 空飛ぶ車「トビウオ」。トビウオのように、横のひれを広げて飛ぶ。形はすべてここで計算して作る(前 = +Z)
+// 走る車。最初は箱の車で、car.bin(make_car.py で作る R35)が届いたら入れ替える。前 = +Z
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-const paint = (color, roughness = .4, metalness = .1) => new THREE.MeshStandardMaterial({ color, roughness, metalness, side: THREE.DoubleSide });
-const TEAL = paint(0x12798a), CREAM = paint(0xf6ecd6), CORAL = paint(0xff6f59), GLASS = paint(0x15242e, .12, .3), RUBBER = paint(0x1b1d20, .9);
-const LAMP = new THREE.MeshBasicMaterial({ color: 0xfff3c4 }), TAIL = new THREE.MeshBasicMaterial({ color: 0xd92f2a });
-
-// 断面 [z, 半幅, 下端, 上端] をなめらかにつないだ胴体。from〜to は断面の角度の範囲(0 = 真横、90 = 真上)
-function loft(sections, from, to, material) {
-  const curve = k => new THREE.CatmullRomCurve3(sections.map(s => new THREE.Vector3(s[0], s[k], 0)), false, 'centripetal');
-  const [W, B, T] = [1, 2, 3].map(curve), M = 36, N = 24, pos = [], idx = [];
-  const pow = v => Math.sign(v) * Math.abs(v) ** .78; // 円より少し角ばった断面
-  for (let i = 0; i <= M; i++) {
-    const w = W.getPoint(i / M), b = B.getPoint(i / M).y, t = T.getPoint(i / M).y;
-    for (let j = 0; j <= N; j++) {
-      const a = (from + (to - from) * j / N) * Math.PI / 180;
-      pos.push(pow(Math.cos(a)) * w.y, (b + t) / 2 + pow(Math.sin(a)) * (t - b) / 2, w.x);
-      if (i < M && j < N) { const n = i * (N + 1) + j; idx.push(n, n + 1, n + N + 1, n + 1, n + N + 2, n + N + 1); }
-    }
+// open: 0 = 走る形、1 = 飛ぶ形。飛ぶ時はタイヤを車体の下へ出しながら、進行方向を軸に90度倒して水平にする
+export function poseRig(rig, open, spin, steer) {
+  const out = THREE.MathUtils.smoothstep(open, 0, .5), fold = THREE.MathUtils.smoothstep(open, .3, 1); // 先に出してから倒し、車体に当てない
+  for (const w of rig.wheels) {
+    w.at ??= w.pivot.position.clone(); const s = Math.sign(w.at.x);
+    w.m.rotation.x = spin;
+    w.pivot.rotation.set(0, w.front ? -steer * .45 * (1 - out) : 0, -s * fold * Math.PI / 2, 'ZYX');
+    w.pivot.position.set(w.at.x + s * .2 * out, w.at.y - .36 * out, w.at.z);
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-  return new THREE.Mesh(g, material);
 }
 
-// ひれ。付け根が原点、+X へ伸びる。扇の骨のような筋を入れる
-function fin(length, chord, material) {
-  const g = new THREE.Group(), s = new THREE.Shape();
-  s.moveTo(0, chord * .4); s.quadraticCurveTo(length * .6, chord * .55, length, -chord * .15);
-  s.quadraticCurveTo(length * .8, -chord * .35, length * .62, -chord * .42); s.quadraticCurveTo(length * .3, -chord * .75, 0, -chord * .5);
-  g.add(new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: .03, bevelEnabled: false, curveSegments: 16 }).translate(0, 0, -.015).rotateX(Math.PI / 2), material));
-  for (const [x, z] of [[.93, -.14], [.74, -.3], [.5, -.46]]) {
-    const dx = length * x, dz = chord * z, len = Math.hypot(dx, dz);
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(len, .05, .035), CREAM);
-    rib.position.set(dx / 2, 0, dz / 2); rib.rotation.y = -Math.atan2(dz, dx); g.add(rib);
-  }
-  return g;
-}
-
-export function makeCar() {
-  const car = new THREE.Group(), add = (mesh, x, y, z, to = car) => { mesh.position.set(x, y, z); to.add(mesh); return mesh; };
-  const body = [[-2.15, .01, .9, .92], [-2.0, .42, .62, 1.14], [-1.35, .84, .4, 1.24], [-.3, .92, .32, 1.2], [.8, .92, .32, 1.1], [1.5, .84, .36, 1.0], [1.98, .55, .46, .84], [2.14, .01, .64, .66]];
-  car.add(loft(body, 8, 172, TEAL), loft(body, 172, 188, CORAL), loft(body, -8, 8, CORAL), loft(body, 188, 352, CREAM));
-  const cabin = [[-1.5, .1, .5, 1.1], [-1.1, .6, .2, 1.48], [-.4, .76, 0, 1.76], [.3, .76, 0, 1.7], [.9, .62, .2, 1.34], [1.3, .1, .5, .95]];
-  car.add(loft(cabin, 0, 62, GLASS), loft(cabin, 62, 118, TEAL), loft(cabin, 118, 180, GLASS));
-
-  const wheel = new THREE.CylinderGeometry(.42, .42, .28, 24).rotateZ(Math.PI / 2), hub = new THREE.CylinderGeometry(.2, .24, .31, 6).rotateZ(Math.PI / 2);
-  const wheels = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([x, z]) => {
-    const pivot = new THREE.Group(), m = new THREE.Group();
-    m.add(new THREE.Mesh(wheel, RUBBER), new THREE.Mesh(hub, CREAM)); pivot.add(m); add(pivot, x * .84, .42, z * 1.35);
-    const arch = add(new THREE.Mesh(new THREE.TorusGeometry(.5, .09, 10, 24, Math.PI).rotateY(Math.PI / 2), TEAL), x * .84, .46, z * 1.35); arch.scale.x = 2;
-    return { pivot, m, x, front: z > 0 };
-  });
-  for (const s of [-1, 1]) { // 丸い目のような前照灯と、尾灯
-    add(new THREE.Mesh(new THREE.SphereGeometry(.17, 20, 14), CREAM), s * .5, .86, 1.72);
-    add(new THREE.Mesh(new THREE.SphereGeometry(.14, 20, 14), LAMP), s * .52, .87, 1.8);
-    add(new THREE.Mesh(new THREE.SphereGeometry(.09, 16, 10), TAIL), s * .42, .98, -1.97);
-  }
-  const fins = [[2.7, 1.15, .45, .92], [1.1, .6, -1.5, .9]].flatMap(([length, chord, z, y], k) => [-1, 1].map(s => {
-    const side = new THREE.Group(), f = fin(length, chord, k ? CORAL : TEAL);
-    side.scale.x = s; side.add(f); add(side, s * .84, y, z); return f;
-  }));
-  const tail = new THREE.Group(), t = new THREE.Shape(); // 二またの尾びれ
-  t.moveTo(.1, -.1); t.quadraticCurveTo(-.3, .2, -.75, .85); t.quadraticCurveTo(-.55, .25, -.45, .02); t.quadraticCurveTo(-.5, -.15, -.62, -.42); t.quadraticCurveTo(-.25, -.3, .1, -.1);
-  tail.add(new THREE.Mesh(new THREE.ExtrudeGeometry(t, { depth: .05, bevelEnabled: false, curveSegments: 14 }).translate(0, 0, -.025).rotateY(-Math.PI / 2), CORAL));
-  add(tail, 0, .95, -2.02);
-
-  // open: 0 = 走る形、1 = 飛ぶ形
-  car.pose = (open, spin, steer, time) => {
-    for (const w of wheels) {
-      w.m.rotation.x = spin; w.pivot.rotation.y = w.front ? -steer * .45 * (1 - open) : 0;
-      w.pivot.position.set(w.x * (.84 - .2 * open), .42 + .2 * open, w.pivot.position.z);
-    }
-    fins.forEach((f, i) => { // たたむ時は後ろへ倒し、縦にして胴体に沿わせる
-      const flap = Math.sin(time * 2.4 - (i >> 1)) * .05 * open;
-      f.rotation.set((1 - open) * Math.PI / 2, (1 - open) * 1.5 + open * .12, open * .16 + flap, 'YZX');
-      f.scale.setScalar((i < 2 ? .48 : .4) + (i < 2 ? .52 : .6) * open);
-    });
-    tail.rotation.y = Math.sin(time * 3.2) * .22 * open - steer * .25 * open;
+export function boxCar() {
+  const body = new THREE.Group();
+  const box = (w, h, l, color, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), new THREE.MeshStandardMaterial({ color, roughness: .55 }));
+    m.position.set(x, y, z); body.add(m);
   };
-  car.pose(0, 0, 0, 0);
-  return car;
+  box(1.9, 1.25, 4.2, 0xd8372a, 0, 1.0, 0);
+  box(1.6, .42, .06, 0x1c2a36, 0, 1.3, 2.1);
+  for (const s of [-1, 1]) {
+    box(.35, .2, .06, 0xfff6cf, s * .7, .8, 2.11);
+    box(.35, .2, .06, 0x5c0d08, s * .7, .9, -2.11);
+  }
+  const wheel = new THREE.CylinderGeometry(.42, .42, .3, 18).rotateZ(Math.PI / 2);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x1b1d20 });
+  const wheels = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([x, z]) => {
+    const pivot = new THREE.Group(), m = new THREE.Mesh(wheel, mat);
+    pivot.position.set(x * .95, .42, z * 1.35); pivot.add(m); body.add(pivot);
+    return { pivot, m, front: z > 0 };
+  });
+  return { body, wheels, radius: .42, halfL: 2.1, halfW: .95, eye: { up: 1.75, fwd: 2.3 } };
+}
+
+// 配る形式は、このアプリ専用。中身の並びは make_car.py の書き出しと対になっている
+async function unpack(buf) {
+  const a = new Uint8Array(buf);
+  for (let i = 0, x = 0x5233351D; i < a.length; i += 4) {
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    for (let k = 0; k < 4 && i + k < a.length; k++) a[i + k] ^= x >>> k * 8;
+  }
+  const raw = await new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+  const n = new DataView(raw).getUint32(0, true);
+  return { head: JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 4, n))), raw, base: 4 + n };
+}
+
+export async function loadCar(url, renderer) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('car.bin ' + r.status);
+  const { head, raw, base } = await unpack(await r.arrayBuffer());
+  const maps = {};
+  for (const [name, [at, len]] of Object.entries(head.tex)) {
+    const t = maps[name] = new THREE.Texture(await createImageBitmap(new Blob([new Uint8Array(raw, base + at, len)], { type: 'image/webp' }), { imageOrientation: 'flipY' }));
+    t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; t.needsUpdate = true;
+  }
+  // 塗装と金属への映り込み。車だけに使い、街の見た目は変えない
+  const pm = new THREE.PMREMGenerator(renderer), env = pm.fromScene(new RoomEnvironment(), .04).texture; pm.dispose();
+  const mats = {};
+  for (const [k, m] of Object.entries(head.mats)) {
+    mats[k] = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(...m.c), metalness: m.m, roughness: m.r, map: maps[m.t] ?? null, envMap: env, envMapIntensity: m.o ? .15 : .6,
+      side: THREE.DoubleSide, transparent: !!m.o, opacity: m.o ?? 1, depthWrite: !m.o,
+    });
+    if (m.e) mats[k].emissive.setRGB(...m.e);
+  }
+  const parts = {};
+  for (const g of head.groups) {
+    const geo = new THREE.BufferGeometry(), I = g.nv < 65536 ? Uint16Array : Uint32Array;
+    geo.setAttribute('position', new THREE.BufferAttribute(new Int16Array(raw, base + g.p, g.nv * 3), 3, true));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(raw, base + g.n, g.nv * 3), 3, true));
+    if (g.u !== undefined) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(raw, base + g.u, g.nv * 2), 2));
+    geo.setIndex(new THREE.BufferAttribute(new I(raw, base + g.i, g.ni), 1));
+    const m = new THREE.Mesh(geo, mats[g.mat]); m.scale.setScalar(g.half);
+    (parts[g.part] ??= new THREE.Group()).add(m);
+  }
+  const body = new THREE.Group(); body.add(parts.body);
+  const wheels = head.wheels.map(w => {
+    const pivot = new THREE.Group(), m = parts[w.mesh].clone();
+    pivot.position.set(...w.at); pivot.add(m); body.add(pivot);
+    return { pivot, m, front: w.front };
+  });
+  return { body, wheels, radius: .36, halfL: 2.39, halfW: 1.08, eye: { up: 1.2, fwd: .75 } };
 }

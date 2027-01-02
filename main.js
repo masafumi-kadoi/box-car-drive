@@ -7,7 +7,7 @@ import { GoogleCloudAuthPlugin } from '3d-tiles-renderer/core/plugins';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { store } from './store.js';
 import { Terrain } from './terrain.js';
-import { makeCar } from './car.js';
+import { boxCar, loadCar, poseRig } from './car.js';
 import { GoogleRoot, usage } from './google.js';
 import WARDS from './wards.json';
 
@@ -35,9 +35,14 @@ function resize() {
 }
 
 // ---------- 車(形は car.js) ----------
-const HALF_L = 2.1, HALF_W = 0.95;
-const car = makeCar(); car.visible = false; scene.add(car);
-const shade = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 4.9).rotateX(-Math.PI / 2),
+const PUB = 'https://masafumi-kadoi.github.io/box-car-drive/'; // 公開ページ
+const car = new THREE.Group(); car.visible = false; scene.add(car);
+let rig = boxCar(); car.add(rig.body);
+// R35 が届くまで、または読めなかった時は、箱の車のまま走る
+loadCar((location.protocol === 'file:' ? PUB : '') + 'car.bin', renderer)
+  .then(r => { car.remove(rig.body); rig = r; car.add(rig.body); })
+  .catch(e => console.warn('R35 を読み込めないため、箱の車で走ります', e));
+const shade = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 5).rotateX(-Math.PI / 2),
   new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: .3, depthWrite: false }));
 scene.add(shade);
 
@@ -75,7 +80,7 @@ class Nagoya {
 }
 // 壁の写真は1枚で最大8192四方あり、展開すると約270MBになってスマホが落ちる。
 // 2048を超えるものは展開せず、縮小済みの写真(make_textures.py で作成)を代わりに読む
-const TEX = 'https://masafumi-kadoi.github.io/box-car-drive/tex/';
+const TEX = PUB + 'tex/';
 function textureKey(b) { // make_textures.py の key と同じ計算
   let h = 2166136261; const step = Math.max(1, b.length >> 10);
   for (let i = 0; i < b.length; i += step) h = Math.imul(h ^ b[i], 16777619);
@@ -267,13 +272,16 @@ const newDrive = () => ({ pos: V(), heading: 0, speed: 0, vy: 0, steer: 0, up: V
   fly: null, lift: 0, floor: 0, bank: 0, pitch: 0 }); // fly: null = 走行、'air' = 飛行、'land' = 着陸中
 let drive = newDrive(), mode = 'idle';
 const input = {};
+// 最高速度(km/h)。画面の「速度」で変える。高くした時は加速も同じ割合で強くして、届くまでの時間を変えない
+const RANGE = { road: [60, 300, 144], air: [100, 1000, 320] }, limit = {};
+for (const k in RANGE) { const [lo, hi, std] = RANGE[k]; limit[k] = clamp(+store.get('boxdrive.top.' + k) || std, lo, hi); }
 const fwdOf = h => V(-Math.sin(h), 0, Math.cos(h));
 
 // 壁に当たったら、正面なら跳ね返り、斜めなら沿って進む。dir は進む向き、sgn は前進か後退か
 function hitWalls(d, side, dir, sgn, move, travel, dt) {
   for (const s of [-1, 0, 1]) {
-    const o = d.pos.clone().addScaledVector(side, s * HALF_W).addScaledVector(d.up, 1.2);
-    const h = cast(o, dir, HALF_L + move + .1);
+    const o = d.pos.clone().addScaledVector(side, s * rig.halfW).addScaledVector(d.up, 1.2);
+    const h = cast(o, dir, rig.halfL + move + .1);
     if (!h || Math.abs(h.normal.y) > .6) continue;
     const n = V(h.normal.x, 0, h.normal.z).normalize(); if (n.dot(dir) > 0) n.negate();
     const into = -n.dot(dir); // 1 = 正面衝突
@@ -284,7 +292,7 @@ function hitWalls(d, side, dir, sgn, move, travel, dt) {
       d.heading += Math.sin(Math.atan2(-t.x, t.z) - d.heading) * ease(6, dt);
     }
     // 押し込まれていたら壁の外へ戻す
-    if (h.distance < HALF_L) travel.addScaledVector(n, Math.min(.15, HALF_L - h.distance));
+    if (h.distance < rig.halfL) travel.addScaledVector(n, Math.min(.15, rig.halfL - h.distance));
     break;
   }
 }
@@ -296,12 +304,22 @@ function toggleFly() {
   if (d.fly === 'air') d.fly = 'land';
   else { if (!d.fly) { d.lift = 1.6; d.floor = d.pos.y; } d.fly = 'air'; } // 押しただけで、少し浮き上がる
 }
+// 着陸中、車体が壁に埋まらない所まで横へよける量
+function awayFromWalls(d, k) {
+  const push = V(), o = d.pos.clone().addScaledVector(UP, 1.2);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4, dir = fwdOf(d.heading + a), h = cast(o, dir, 4);
+    const need = Math.min(rig.halfL / Math.max(.01, Math.abs(Math.cos(a))), rig.halfW / Math.max(.01, Math.abs(Math.sin(a)))) + .3;
+    if (h && Math.abs(h.normal.y) < .6 && h.distance < need) push.addScaledVector(dir, (h.distance - need) * k);
+  }
+  return push;
+}
 function flyStep(d, dt) {
-  const google = kind === 'google', top = (google ? 90 : 60) * (input.boost ? 1.8 : 1), ceiling = google ? 1500 : 600;
+  const google = kind === 'google', top = limit.air / 3.6 * (input.boost ? 1.8 : 1), power = Math.max(1, limit.air / 320), ceiling = google ? 1500 : 600;
   const gas = (input.up ? 1 : 0) - (input.down ? 1 : 0), rise = (input.rise || input.brake ? 1 : 0) - (input.sink ? 1 : 0);
   if (rise > 0) d.fly = 'air';
   const landing = d.fly === 'land', height = d.pos.y - d.floor;
-  if (gas > 0 && !landing) d.speed += (d.speed < 0 ? 30 : 24 * Math.max(0, 1 - d.speed / top)) * dt;
+  if (gas > 0 && !landing) d.speed += (d.speed < 0 ? 30 : 24 * power * Math.max(0, 1 - d.speed / top)) * dt;
   else if (gas < 0) d.speed = Math.max(-10, d.speed - (d.speed > 0 ? 35 : 8) * dt);
   const drag = landing ? 22 : (gas ? 0 : 1.5) + (d.speed > top ? 15 : 0);
   d.speed -= Math.sign(d.speed) * Math.min(Math.abs(d.speed), drag * dt);
@@ -317,6 +335,7 @@ function flyStep(d, dt) {
 
   const fwd = fwdOf(d.heading), side = V(fwd.z, 0, -fwd.x), sgn = Math.sign(d.speed), travel = fwd.clone().multiplyScalar(d.speed * dt);
   if (sgn) hitWalls(d, side, fwd.clone().multiplyScalar(sgn), sgn, Math.abs(d.speed) * dt, travel, dt);
+  if (landing) travel.add(awayFromWalls(d, ease(6, dt)));
   d.pos.add(travel);
   if (d.vy > 0 && cast(d.pos.clone().addScaledVector(UP, 1.2), UP, 1 + d.vy * dt)) d.vy = 0; // 橋などの下
   d.pos.y += d.vy * dt;
@@ -329,10 +348,10 @@ function flyStep(d, dt) {
 
 function step(dt) {
   if (drive.fly) return flyStep(drive, dt);
-  const d = drive, top = input.boost ? 75 : 40;
+  const d = drive, top = limit.road / 3.6 * (input.boost ? 1.875 : 1), power = Math.max(1, limit.road / 144);
   const gas = (input.up ? 1 : 0) - (input.down ? 1 : 0);
   if (d.grounded) {
-    if (gas > 0) d.speed += (d.speed < 0 ? 22 : 11 * Math.max(0, 1 - d.speed / top)) * dt * (input.boost ? 1.8 : 1);
+    if (gas > 0) d.speed += (d.speed < 0 ? 22 : 11 * power * Math.max(0, 1 - d.speed / top)) * dt * (input.boost ? 1.8 : 1);
     if (gas < 0) d.speed = Math.max(-10, d.speed - (d.speed > 0 ? 22 : 6) * dt);
     const drag = (input.brake ? 30 : gas ? 0 : 3) + (d.speed > top ? 8 : 0);
     d.speed -= Math.sign(d.speed) * Math.min(Math.abs(d.speed), drag * dt);
@@ -382,7 +401,7 @@ function step(dt) {
 
 const mBasis = new THREE.Matrix4(), qTarget = new THREE.Quaternion();
 const qTilt = new THREE.Quaternion(), tilt = new THREE.Euler();
-let spin = 0, wings = 0, clock = 0;
+let spin = 0, wings = 0; // wings: タイヤの変形の進み具合(1 = 飛ぶ形)
 function poseCar(dt) {
   const d = drive, f = fwdOf(d.heading), x = d.up.clone().cross(f).normalize(), z = x.clone().cross(d.up);
   qTarget.setFromRotationMatrix(mBasis.makeBasis(x, d.up, z));
@@ -390,17 +409,17 @@ function poseCar(dt) {
   car.quaternion.slerp(qTarget, ease(25, dt)); car.position.copy(d.pos);
   const height = d.fly ? Math.max(0, d.pos.y - d.floor) : 0;
   const open = d.fly === 'air' || d.fly === 'land' && height > 6 ? 1 : 0;
-  wings += clamp(open - wings, -dt / .7, dt / .7); clock += dt;
-  if (!d.fly) spin += d.speed * dt / .42;
-  car.pose(THREE.MathUtils.smoothstep(wings, 0, 1), spin, d.steer, clock);
+  wings += clamp(open - wings, -dt / .7, dt / .7);
+  if (!d.fly) spin += d.speed * dt / rig.radius;
+  poseRig(rig, wings, spin, d.steer);
   // 影は真下の面に落とす。飛んでいる時の高さの目安になる
   if (d.fly) { shade.position.set(d.pos.x, d.floor + .15, d.pos.z); shade.quaternion.setFromAxisAngle(UP, -d.heading); }
   else { shade.position.copy(d.pos).addScaledVector(d.up, .06); shade.quaternion.copy(car.quaternion); }
-  shade.scale.set(1 + wings * 1.4, 1, 1); shade.material.opacity = .3 * Math.max(0, 1 - height / 200);
+  shade.material.opacity = .3 * Math.max(0, 1 - height / 200);
 }
 
 // ---------- カメラ ----------
-const CAMS = [{ back: 9, up: 3.6 }, { back: 22, up: 11 }, { back: 0, up: 1.75 }];
+const CAMS = [{ back: 9, up: 3.6 }, { back: 22, up: 11 }, { back: 0, up: 0 }];
 let cam = 0, snapCam = true, look = { yaw: 0, pitch: 0, idle: 9 }, camHeading = 0;
 function poseCamera(dt) {
   const d = drive, far = 1 + wings * .35, c = { back: CAMS[cam].back * far, up: CAMS[cam].up * (CAMS[cam].back ? far : 1) };
@@ -410,7 +429,7 @@ function poseCamera(dt) {
   camHeading = snapCam || !c.back ? d.heading : camHeading + diff * ease(5, dt);
   const f = fwdOf(camHeading + look.yaw);
   if (!c.back) {
-    camera.position.copy(d.pos).addScaledVector(d.up, c.up).addScaledVector(fwdOf(d.heading), 2.3);
+    camera.position.copy(d.pos).addScaledVector(d.up, rig.eye.up).addScaledVector(fwdOf(d.heading), rig.eye.fwd);
     const t = f.multiplyScalar(20); t.y = -look.pitch * 20;
     const slope = fwdOf(d.heading); t.y += -slope.dot(d.up) * 20;
     camera.lookAt(t.add(camera.position));
@@ -511,6 +530,12 @@ $('panel').onsubmit = e => {
 $('bPlace').onclick = () => showPanel(true);
 const reset = () => { if (mode === 'drive') spawn(drive.pos.x, drive.pos.z); };
 const nextCam = () => { cam = (cam + 1) % CAMS.length; snapCam = true; };
+const showLimit = k => { $(k + 'Out').textContent = `${limit[k]} km/h(ターボ ${Math.round(limit[k] * (k === 'air' ? 1.8 : 1.875))})`; };
+for (const k in RANGE) {
+  const r = $(k + 'Top'); [r.min, r.max] = RANGE[k]; r.step = 10; r.value = limit[k]; showLimit(k);
+  r.oninput = () => { limit[k] = +r.value; showLimit(k); }; r.onchange = () => { store.set('boxdrive.top.' + k, limit[k]); r.blur(); };
+}
+$('bTop').onclick = e => { const t = $('tune'); t.hidden = !t.hidden; e.target.setAttribute('aria-expanded', !t.hidden); e.target.blur(); };
 $('bFly').onclick = e => { toggleFly(); hud(1); e.target.blur(); };
 $('bReset').onclick = e => { reset(); e.target.blur(); }; $('bCam').onclick = e => { nextCam(); e.target.blur(); };
 
