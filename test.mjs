@@ -110,11 +110,11 @@ async function google() {
   let s = await state(p); await run(p, [], 1); s = await state(p); assert(Math.abs(s.y - 70) < 1, '地面の上'); await run(p, ['up'], 2); assert((await state(p)).v > 5);
   await p.waitForTimeout(400); assert.match(await p.textContent('#creditG'), /Google Maps.*Test Data Co/); await p.screenshot({ path: '.tmp/g2.png' });
   await p.tap('#bPlace'); await go('35.6605, 139.7015', 'google'); await p.tap('#bPlace'); await go(shibuya, 'google'); assert.equal(roots, 1, '場所を変えても1カウントのまま');
-  await p.tap('#bPlace'); assert.match(await p.textContent('#used'), /今日 4 \/ 32 回、今月 4/);
+  await p.tap('#bPlace'); assert.match(await p.textContent('#used'), /今日 4 \/ 25 回、今月 4/);
   await p.reload(); assert.equal(await p.inputValue('#key'), 'k'); assert.equal(roots, 1, 'ページを開いただけでは数えない');
   mode = 'quota'; assert.match(await go(shibuya, 'nagoya'), /今日の上限.*ごろに戻ります。\n名古屋駅から/s); assert.equal(roots, 2);
   await p.tap('#bPlace'); await go(shibuya, 'nagoya'); assert.equal(roots, 2, '上限に達した日は、もう Google につながない');
-  await p.evaluate(() => { const u = JSON.parse(localStorage['boxdrive.google']); localStorage['boxdrive.google'] = JSON.stringify({ date: u.date, day: 0, month: 950 }); });
+  await p.evaluate(() => { const u = JSON.parse(localStorage['boxdrive.google']); localStorage['boxdrive.google'] = JSON.stringify({ date: u.date, day: 0, month: 775 }); });
   await p.tap('#bPlace'); assert.match(await go(shibuya, 'nagoya'), /今月の上限/); assert.equal(roots, 2);
   errors.splice(0, errors.length, ...errors.filter(e => !/tile\.googleapis|GoogleRoot|fetchData/.test(e))); await p.close(); console.log('Google(模擬) OK');
 }

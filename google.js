@@ -14,7 +14,7 @@ export function untilReset() { // 次に回数が戻る時刻を、見ている�
 // この端末での起動回数。本当の上限は Google Cloud 側のクォータで、これは手前で止めるための予備
 let memory = null;
 export const usage = {
-  DAY: 32, MONTH: 950, // 月は無料枠1,000回に余裕を残す
+  DAY: 25, MONTH: 775, // Google Cloud 側のクォータ(1日25回)に合わせる。25回 × 31日 = 775回
   now() {
     const date = pacificDay(); let u = memory;
     try { u = JSON.parse(store.get('boxdrive.google')) || memory; } catch {}
