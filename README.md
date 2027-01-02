@@ -1,6 +1,6 @@
 # 箱車ドライブ
 
-3D地図の中を、箱の車で走るブラウザアプリ。地図は2種類から選べる。
+3D地図の中を、空も飛べるオリジナルの車「トビウオ」で走るブラウザアプリ。地図は2種類から選べる。
 
 - **Googleの3D地図**: Photorealistic 3D Tiles(Map Tiles API)。APIキーが必要で、無料枠の中だけで使う作りにしている
 - **名古屋市データ**: 無料の公開データ。キーは不要。Googleの地図が使えない時は、自動でこちらに切り替わる
@@ -13,7 +13,9 @@ APIキーの作り方と、課金を防ぐ設定は [docs/google-setup.md](docs/
 
 ## 操作
 
-W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ、Shift 加速、C 視点、R 復帰、ドラッグで見回す。スマホは画面のボタン。
+W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ、Shift 加速、F 飛ぶ、C 視点、R 復帰、ドラッグで見回す。スマホは画面のボタン。
+
+飛行中は W/S 加速/減速、A/D 旋回、Space・E 上昇、Q 下降、Shift 高速、F 着陸(真下に自動で降りる)。高度の上限は Google の地図で1500m、名古屋市データで600m。飛んでも Google の回数は増えない。
 
 ## 名古屋市データの内容
 
@@ -32,4 +34,4 @@ W/S・↑↓ 走る/バック、A/D・←→ ハンドル、Space ブレーキ�
 - `python3 make_textures.py フォルダ` で、大きすぎる壁の写真を縮める(スマホのメモリ不足を防ぐため)
 - `./publish.sh [写真のフォルダ]` で、公開ページ(`gh-pages` ブランチ)に反映する
 - `npm test` は Google には接続せず、模擬の応答で確かめる
-- `main.js` が本体、`google.js` が Google の接続と回数管理、`terrain.js` が地面、`index.src.html` が画面
+- `main.js` が本体、`car.js` が車の形、`google.js` が Google の接続と回数管理、`terrain.js` が地面、`index.src.html` が画面

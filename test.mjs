@@ -27,6 +27,9 @@ async function drive() {
   await p.keyboard.down('w'); await p.waitForTimeout(1200); await p.keyboard.up('w'); assert((await state(p)).v > .5, 'キー入力で進む');
   await run(p, ['brake'], 4); assert(Math.abs((await state(p)).v) < .1, '止まる');
   const h0 = (await state(p)).h; await run(p, ['up', 'right'], 2); let s = await state(p); assert(s.h > h0 + .1 && s.g, '右へ曲がる');
+  await p.keyboard.press('f'); await p.keyboard.down('Space'); await p.waitForTimeout(3500); await p.keyboard.up('Space'); const up = await p.evaluate(() => [__t.drive.fly, __t.drive.pos.y - __t.drive.floor]); assert(up[0] === 'air' && up[1] > 8, 'Fキーで飛ぶ'); await p.keyboard.down('w'); await p.keyboard.down('d'); await p.waitForTimeout(2500); await p.screenshot({ path: '.tmp/fly-sakae.png' }); await p.keyboard.up('w'); await p.keyboard.up('d');
+  await p.keyboard.press('f'); await run(p, [], 30); assert(await p.evaluate(() => !__t.drive.fly && __t.drive.grounded), 'Fキーで着陸');
+  await p.keyboard.press('r'); await run(p, [], 1);
   // 周囲の壁を1つ探し、正面から突っ込む
   const wall = await p.evaluate(() => {
     const d = __t.drive; let best = null;
@@ -108,6 +111,15 @@ async function google() {
   }
   mode = 'ok'; roots = 0; await p.tap('#bPlace'); await go(shibuya, 'google');
   let s = await state(p); await run(p, [], 1); s = await state(p); assert(Math.abs(s.y - 70) < 1, '地面の上'); await run(p, ['up'], 2); assert((await state(p)).v > 5);
+  // 飛行: 浮く → 壁に当たる → 上を越える → 2km以上進む → 着陸。その間 Google の回数は増えない
+  await p.tap('#bPlace'); await go(shibuya, 'google'); await p.evaluate(() => { __t.drive.heading = 0; }); await p.tap('#bFly');
+  await run(p, [], 3); s = await state(p); assert(s.y > 75 && s.y < 90, '浮き上がる'); assert(await p.isVisible('[data-k=rise]'));
+  const max = await p.evaluate(() => { let m = 0; __t.input.up = true; for (let i = 0; i < 400; i++) { __t.step(1 / 60); m = Math.max(m, __t.drive.pos.z); } __t.input.up = false; return m; });
+  assert(max > 30 && max < 40, '飛んでいても壁は抜けない ' + max);
+  await p.evaluate(() => { __t.drive.speed = 0; __t.drive.heading = 0; }); await run(p, ['rise'], 3); await p.waitForTimeout(1200); await p.screenshot({ path: '.tmp/fly.png' });
+  await run(p, ['up'], 5); s = await state(p); assert(s.z > 60 && s.y > 110, '建物の上を越える'); await run(p, ['up', 'boost'], 25); await p.waitForTimeout(500);
+  assert(Math.hypot((await state(p)).x, (await state(p)).z) < 2000, '原点を置き直す'); await p.tap('#bFly'); await run(p, [], 20);
+  s = await state(p); assert(s.g && await p.evaluate(() => !__t.drive.fly), '着陸する'); await run(p, ['up'], 2); assert((await state(p)).v > 5, '着陸後に走れる'); assert.equal(roots, 1, '飛んでも1カウントのまま');
   await p.waitForTimeout(400); assert.match(await p.textContent('#creditG'), /Google Maps.*Test Data Co/); await p.screenshot({ path: '.tmp/g2.png' });
   await p.tap('#bPlace'); await go('35.6605, 139.7015', 'google'); await p.tap('#bPlace'); await go(shibuya, 'google'); assert.equal(roots, 1, '場所を変えても1カウントのまま');
   await p.tap('#bPlace'); assert.match(await p.textContent('#used'), /今日 4 \/ 25 回、今月 4/);
