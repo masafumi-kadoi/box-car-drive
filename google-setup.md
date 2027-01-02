@@ -30,12 +30,11 @@ Maps JavaScript API など、ほかの地図 API は有効にしません。
 1. 「Google Maps Platform」→「割り当て」を開き、API で「Map Tiles API」を選ぶ
 2. 一覧から、3D Tiles の root tileset の **1日あたり(per day)** の項目を探す。初期値は 10,000
 3. チェックを入れて「編集」を押し、新しい値を入れて送信する。確認が出たら承認する
-   - ご指定の値: **32**(32回 × 31日 = 992回)
-   - おすすめの値: **25**(25回 × 31日 = 775回)
+   - 値は **25**(25回 × 31日 = 775回)
 4. 一覧で、値が変わったことを確かめる
 5. 2D タイルとストリートビューのタイルの1日あたりの項目もあれば、**0** にする。アプリでは使わず、キーが漏れた時の別料金を防げる
 
-25 をすすめる理由: Google は「上限を超えてから止まるまでに遅れがあるので、余裕を持たせてください」と[案内しています](https://docs.cloud.google.com/apis/docs/capping-api-usage)。32 では月の余裕が8回しかなく、超えないとは言い切れません。
+無料枠いっぱいの 32(月992回)にしない理由: Google は「上限を超えてから止まるまでに遅れがあるので、余裕を持たせてください」と[案内しています](https://docs.cloud.google.com/apis/docs/capping-api-usage)。
 
 上限は太平洋時間の0時に戻ります。日本時間では17時、夏時間の間は16時です。
 
@@ -90,4 +89,4 @@ Maps JavaScript API など、ほかの地図 API は有効にしません。
 - 課金の1回は「[root tileset の取得](https://developers.google.com/maps/billing-and-pricing/sku-details/maps)」だけで、その後のタイルは数えられない
 - [月1,000回まで無料、その後は1,000回あたり6ドル](https://developers.google.com/maps/billing-and-pricing/pricing)。回数は[毎月1日、太平洋時間の0時に戻る](https://developers.google.com/maps/billing-and-pricing/pay-as-you-go)
 - アプリは「ここから走る」を押した時だけ取得する。場所を変えるだけなら約3時間は使い回し、失敗しても自動で再試行しない。ページを読み込み直すと、次に走る時にもう1回分を使う
-- アプリ側でも、端末ごとに1日32回、月950回で止まる
+- アプリ側でも、端末ごとに1日25回、月775回で止まる
