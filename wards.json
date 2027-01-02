@@ -1,0 +1,184 @@
+{
+ "千種区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/e3/c5a409-dfb4-415c-a0a1-3c2c565fb3b8/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23101_chikusa-ku_lod1/tileset.json",
+  "region": [
+   2.389718569332113,
+   0.6134449997618607,
+   2.390965897923435,
+   0.6142325492258189,
+   46.62646375714018,
+   213.25755948547518
+  ]
+ },
+ "東区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/02/d91205-c321-4541-b93d-47d699041068/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23102_higashi-ku_lod1/tileset.json",
+  "region": [
+   2.3894835896277766,
+   0.6138238106373783,
+   2.390498062562074,
+   0.6143333050827747,
+   47.30001665799788,
+   215.90841911455703
+  ],
+  "lod2": "https://assets.cms.plateau.reearth.io/assets/8c/61d87b-1235-4a68-8f92-d9fabc3a83a6/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23102_higashi-ku_lod2/tileset.json"
+ },
+ "北区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/5d/9e8a10-159a-4aab-b7fb-9b50e4739f53/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23103_kita-ku_lod1/tileset.json",
+  "region": [
+   2.3892656834702697,
+   0.6140993975318991,
+   2.390101966351375,
+   0.6151133199766978,
+   37.12495383468263,
+   197.13339630627368
+  ]
+ },
+ "西区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/83/8dff0f-7706-4a88-8de5-2418f41889aa/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23104_nishi-ku_lod1/tileset.json",
+  "region": [
+   2.388586987758894,
+   0.6138518655422858,
+   2.3894690154059575,
+   0.6149529769273334,
+   36.8696226849005,
+   219.56360104859715
+  ],
+  "lod2": "https://assets.cms.plateau.reearth.io/assets/39/2a339e-9442-4e4e-bed6-ee48d5ca8feb/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23104_nishi-ku_lod2/tileset.json"
+ },
+ "中村区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/20/220623-b369-4fd9-9525-0cf09de0c447/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23105_nakamura-ku_lod1/tileset.json",
+  "region": [
+   2.3881467113474417,
+   0.613404521102467,
+   2.389231451651361,
+   0.6141842455855191,
+   38.307207165088016,
+   286.6507213969999
+  ],
+  "lod2": "https://assets.cms.plateau.reearth.io/assets/e2/807542-e5d2-4f05-a1e2-85fa59db11b3/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23105_nakamura-ku_lod2/tileset.json"
+ },
+ "中区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/ea/bf8edc-e0d9-466f-a9f7-822b3ef34851/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23106_naka-ku_lod1/tileset.json",
+  "region": [
+   2.389217829000928,
+   0.6133497297930736,
+   2.389873207133362,
+   0.6141233357451419,
+   43.84264768641228,
+   231.17210619883872
+  ],
+  "lod2": "https://assets.cms.plateau.reearth.io/assets/40/8090fa-6b99-4e7c-b21c-0e2634f65e01/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23106_naka-ku_lod2/tileset.json"
+ },
+ "昭和区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/ad/df2ca9-381e-41fa-b79b-dfcc964638a7/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23107_showa-ku_lod1/tileset.json",
+  "region": [
+   2.389538321612275,
+   0.613230055822665,
+   2.390617869032616,
+   0.6136493554963726,
+   39.71797180282949,
+   145.33465431245227
+  ]
+ },
+ "瑞穂区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/ed/2043ca-8471-4d5d-ae9f-cedcb46a75aa/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23108_mizuho-ku_lod1/tileset.json",
+  "region": [
+   2.389555824724936,
+   0.6127772227812721,
+   2.390437685479852,
+   0.6133177363101664,
+   38.41581852350603,
+   132.16434481576385
+  ]
+ },
+ "熱田区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/48/98bbde-44d2-483f-9191-6653e5744ad3/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23109_atsuta-ku_lod1/tileset.json",
+  "region": [
+   2.3890527542552285,
+   0.6128223496705256,
+   2.389657157541399,
+   0.613377934214081,
+   38.253405416969,
+   202.01545232266068
+  ]
+ },
+ "中川区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/a9/1dc07d-d6b2-470a-8431-6a73334ce00a/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23110_nakagawa-ku_lod1/tileset.json",
+  "region": [
+   2.387562025230667,
+   0.612809483167733,
+   2.389319976850808,
+   0.6138101478467876,
+   37.27046802133216,
+   85.89892441113355
+  ],
+  "lod2": "https://assets.cms.plateau.reearth.io/assets/07/acbe1b-356a-47a1-8ea3-b6d7490f7989/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23110_nakagawa-ku_lod2/tileset.json"
+ },
+ "港区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/79/d67234-5b9d-4515-a16b-55edfe7d3bd3/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23111_minato-ku_lod1/tileset.json",
+  "region": [
+   2.3874657418029046,
+   0.6114717491879461,
+   2.389551681239016,
+   0.6130761715620123,
+   36.662516578472356,
+   188.82385324942467
+  ],
+  "lod2": "https://assets.cms.plateau.reearth.io/assets/a0/e447aa-07b0-4036-bb01-56dc6cbb9984/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23111_minato-ku_lod2/tileset.json"
+ },
+ "南区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/52/c3206f-5462-4b84-ad50-a34ccf9303f4/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23112_minami-ku_lod1/tileset.json",
+  "region": [
+   2.389366240892829,
+   0.6120747900507221,
+   2.390214989621711,
+   0.6129204524864788,
+   37.56629495860043,
+   93.13534386670699
+  ]
+ },
+ "守山区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/42/4f909f-374b-4fae-8dde-1023720e7ea5/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23113_moriyama-ku_lod1/tileset.json",
+  "region": [
+   2.389853699538146,
+   0.6141876246311134,
+   2.392141552343307,
+   0.6153888805425165,
+   49.17619793945629,
+   146.71465054475757
+  ]
+ },
+ "緑区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/4b/c438fd-635e-4b65-ae6f-df30d2cf5bdf/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23114_midori-ku_lod1/tileset.json",
+  "region": [
+   2.3895876810397225,
+   0.6115531176963844,
+   2.3915109136995567,
+   0.6127791068011016,
+   39.305735276349495,
+   116.4477054773449
+  ]
+ },
+ "名東区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/e8/fb6aed-a8cb-4a04-8729-c73d12705f94/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23115_meito-ku_lod1/tileset.json",
+  "region": [
+   2.390718388268802,
+   0.613245315546624,
+   2.3915822941446807,
+   0.6142989669907957,
+   62.36551759971887,
+   161.62969455743695
+  ]
+ },
+ "天白区": {
+  "lod1": "https://assets.cms.plateau.reearth.io/assets/aa/899325-e5ab-4d5b-9c34-4e9c420e5035/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23116_tempaku-ku_lod1/tileset.json",
+  "region": [
+   2.3902174383385724,
+   0.6126214855241564,
+   2.391457649145494,
+   0.6135171697455847,
+   43.642918999490014,
+   154.38539607189063
+  ]
+ }
+}

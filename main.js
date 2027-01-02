@@ -1,0 +1,533 @@
+import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { TilesRenderer, WGS84_ELLIPSOID, OBJECT_FRAME } from '3d-tiles-renderer';
+import { GLTFExtensionsPlugin, LoadRegionPlugin, BaseRegion } from '3d-tiles-renderer/plugins';
+import { FAILED } from '3d-tiles-renderer/core';
+import { GoogleCloudAuthPlugin } from '3d-tiles-renderer/core/plugins';
+import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
+import { store } from './store.js';
+import { Terrain } from './terrain.js';
+import { GoogleRoot, usage } from './google.js';
+import WARDS from './wards.json';
+
+const $ = id => document.getElementById(id);
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const UP = V(0, 1, 0), DEG = Math.PI / 180;
+const clamp = THREE.MathUtils.clamp, ease = (k, dt) => 1 - Math.exp(-k * dt);
+
+// ---------- 描画 ----------
+const PHONE = matchMedia('(pointer:coarse)').matches; // スマホ・タブレットはメモリを控えめに使う
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const SKY = 0xa9c9e4;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 900, 2600);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(3, 6, -2); scene.add(sun);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 60000);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  tiles?.setResolutionFromRenderer(camera, renderer);
+}
+
+// ---------- 箱の車(前 = +Z) ----------
+const HALF_L = 2.1, HALF_W = 0.95;
+const car = new THREE.Group();
+{
+  const box = (w, h, l, color, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), new THREE.MeshStandardMaterial({ color, roughness: .55 }));
+    m.position.set(x, y, z); car.add(m); return m;
+  };
+  box(1.9, 1.25, 4.2, 0xd8372a, 0, 1.0, 0);
+  box(1.6, .42, .06, 0x1c2a36, 0, 1.3, 2.1);
+  for (const s of [-1, 1]) {
+    box(.35, .2, .06, 0xfff6cf, s * .7, .8, 2.11);
+    box(.35, .2, .06, 0x5c0d08, s * .7, .9, -2.11);
+  }
+  const wheel = new THREE.CylinderGeometry(.42, .42, .3, 18).rotateZ(Math.PI / 2);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x1b1d20 });
+  car.wheels = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([x, z]) => {
+    const pivot = new THREE.Group(), m = new THREE.Mesh(wheel, mat);
+    pivot.position.set(x * .95, .42, z * 1.35); pivot.add(m); car.add(pivot);
+    return { pivot, m, front: z > 0 };
+  });
+  const shade = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 4.9).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: .3, depthWrite: false }));
+  shade.position.y = .06; car.add(shade);
+  car.visible = false; scene.add(car);
+}
+
+// ---------- 当たり判定(タイルごとに最初に必要になった時だけBVHを作る) ----------
+function lazyRaycast(raycaster, hits) {
+  if (!this.geometry.boundsTree) this.geometry.boundsTree = new MeshBVH(this.geometry);
+  acceleratedRaycast.call(this, raycaster, hits);
+}
+const prepare = root => root.traverse(o => { if (o.isMesh) o.raycast = lazyRaycast; });
+const ray = new THREE.Raycaster(); ray.firstHitOnly = true;
+const nrm = new THREE.Matrix3();
+const world = []; // 当たり判定の対象(建物と足元の地面)
+function cast(origin, dir, far) {
+  ray.set(origin, dir); ray.near = 0; ray.far = far;
+  const h = ray.intersectObjects(world, true)[0];
+  if (!h) return null;
+  const normal = h.face.normal.clone().applyMatrix3(nrm.getNormalMatrix(h.object.matrixWorld)).normalize();
+  return { point: h.point, distance: h.distance, normal, ground: !!h.object.userData.ground };
+}
+const DOWN = V(0, -1, 0);
+const groundAt = (x, z, fromY, far) => cast(V(x, fromY, z), DOWN, far);
+
+// ---------- 名古屋の街 ----------
+// 建物: 国土交通省 PLATEAU の3D都市モデル。全16区を1つにまとめ、車の近くだけ細かく読む
+const ROOT = 'https://app.invalid/nagoya.json';
+class Nagoya {
+  constructor(photo) { this.photo = photo; }
+  async fetchData(url, options) {
+    if (url !== ROOT) return fetch(url, options);
+    const r = Object.values(WARDS).map(w => w.region), pick = (i, f) => f(...r.map(v => v[i]));
+    const region = [pick(0, Math.min), pick(1, Math.min), pick(2, Math.max), pick(3, Math.max), pick(4, Math.min), pick(5, Math.max)];
+    return { asset: { version: '1.1' }, geometricError: 1e5, root: { boundingVolume: { region }, geometricError: 1e5, refine: 'ADD',
+      children: Object.values(WARDS).map(w => ({ boundingVolume: { region: w.region }, geometricError: 1e4, refine: 'REPLACE', content: { uri: this.photo && w.lod2 || w.lod1 } })) } };
+  }
+}
+// 壁の写真は1枚で最大8192四方あり、展開すると約270MBになってスマホが落ちる。
+// 2048を超えるものは展開せず、縮小済みの写真(make_textures.py で作成)を代わりに読む
+const TEX = 'https://masafumi-kadoi.github.io/box-car-drive/tex/';
+function textureKey(b) { // make_textures.py の key と同じ計算
+  let h = 2166136261; const step = Math.max(1, b.length >> 10);
+  for (let i = 0; i < b.length; i += step) h = Math.imul(h ^ b[i], 16777619);
+  return `${b.length}-${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+function webpSize(b) {
+  const v = new DataView(b.buffer, b.byteOffset), kind = v.getUint8(15); // 'VP8 ' / 'VP8L' / 'VP8X' の最後の1文字
+  if (kind === 88) return Math.max(v.getUint32(24, true) & 0xffffff, v.getUint32(26, true) >>> 8) + 1;
+  if (kind === 76) { const q = v.getUint32(21, true); return Math.max(q & 16383, q >> 14 & 16383) + 1; }
+  return Math.max(v.getUint16(26, true) & 16383, v.getUint16(28, true) & 16383);
+}
+const wallPhoto = parser => ({
+  name: 'EXT_texture_webp', // 標準の読み込み処理と置き換える
+  async loadTexture(i) {
+    const { json } = parser, source = json.textures[i].extensions?.EXT_texture_webp?.source;
+    if (source === undefined) return parser.loadTextureImage(i, json.textures[i].source, parser.textureLoader);
+    const bytes = new Uint8Array(await parser.getDependency('bufferView', json.images[source].bufferView));
+    let blob = new Blob([bytes], { type: 'image/webp' });
+    if (webpSize(bytes) > 2048) blob = await fetch(TEX + textureKey(bytes) + '.webp').then(r => r.ok ? r.blob() : null, () => null);
+    const opt = { colorSpaceConversion: 'none' }, big = Math.min(webpSize(bytes), 2048);
+    if (PHONE && big > 1024) Object.assign(opt, { resizeWidth: 1024, resizeHeight: 1024, resizeQuality: 'medium' }); // 壁の写真は正方形
+    const t = new THREE.Texture(blob ? await createImageBitmap(blob, opt) : new ImageData(new Uint8ClampedArray([205, 200, 190, 255]), 1, 1));
+    t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true;
+    parser.associations.set(t, { textures: i });
+    return t;
+  },
+});
+const isLeaf = t => !t.children.length && !/\.json$/.test(t.content?.uri || '');
+class Area extends BaseRegion {
+  constructor(radius, full) { super({ mask: true }); this.sphere = new THREE.Sphere(V(), radius); this.full = full; this.on = true; }
+  // 末端のタイル(全部の建物が入った重いもの)は、近くの範囲に入った時だけ対象にする
+  intersectsTile(volume, tile) { return this.on && (this.full || !isLeaf(tile)) && volume.intersectsSphere(this.sphere); }
+  calculateDistance(volume) { return volume.distanceToPoint(this.sphere.center); }
+  // 遠くは大きな建物だけの粗いタイルで止め、近くは全部の建物まで読む
+  calculateError(tile) { return this.full || !tile.children.length || tile.children.some(c => c.children?.length) || tile.internal.hasUnrenderableContent ? 1e5 : 0; }
+}
+const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+const nearArea = new Area(350, true), farArea = new Area(PHONE ? 1500 : 2500, false);
+const frame4 = new THREE.Matrix4();
+const terrain = new Terrain(WGS84_ELLIPSOID, renderer.capabilities.getMaxAnisotropy());
+scene.add(terrain.group);
+let tiles = null, load = null;
+
+// 壁の色を建物ごとに少し変える
+const TONES = [0xe2ded6, 0xcfd3d6, 0xd8cbbb, 0xbcc3c9, 0xe9e6df, 0xc9bfb4].map(c => new THREE.Color(c));
+function dress(root) {
+  prepare(root);
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const map = o.material.map, id = o.geometry.attributes._batchid, n = o.geometry.attributes.position.count;
+    o.material.dispose();
+    if (map) { o.material = new THREE.MeshBasicMaterial({ map }); return; }
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) TONES[id ? id.getX(i) * 7 % TONES.length : 0].toArray(col, i * 3);
+    o.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    o.material = new THREE.MeshLambertMaterial({ vertexColors: true });
+  });
+}
+// kind: 'google' | 'photo'(名古屋市データ、写真つき) | 'plain'(名古屋市データ、写真なし)
+let kind = null, openedAt = 0;
+const SESSION = 2.9 * 3600e3; // Googleの1回分で使える時間(公式は3時間)
+// 同じ地図をもう開いていれば使い回す。Googleは root.json の取得1回が課金の1カウントなので、場所を変えるだけでは取り直さない
+const reusable = k => tiles && kind === k && (k !== 'google' || Date.now() - openedAt < SESSION);
+function openTiles(next, key) {
+  if (reusable(next)) return;
+  if (tiles) { scene.remove(tiles.group); tiles.dispose(); }
+  kind = next; openedAt = Date.now();
+  const google = kind === 'google', photo = kind === 'photo';
+  nearArea.sphere.radius = photo && !PHONE ? 350 : 200;
+  const t = tiles = new TilesRenderer(google ? GoogleRoot.URL : ROOT);
+  t.registerPlugin(google ? new GoogleRoot(new GoogleCloudAuthPlugin({ apiToken: key })) : new Nagoya(photo));
+  t.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false, plugins: google ? [] : [wallPhoto] }));
+  if (!google) { t.registerPlugin(new LoadRegionPlugin({ regions: [farArea, nearArea] })); t.loadSiblings = false; }
+  t.accelerateRaycast = false; // 外接箱が不正確なタイルがあるため、メッシュを直接調べる
+  if (google) t.errorTarget = PHONE ? 24 : 14;
+  t.lruCache.maxBytesSize = (PHONE ? .35 : photo ? 1.2 : google ? .8 : .6) * 2 ** 30; t.lruCache.minBytesSize = t.lruCache.maxBytesSize * .75;
+  t.setCamera(camera); t.setResolutionFromRenderer(camera, renderer);
+  t.addEventListener('load-model', e => google ? prepare(e.scene) : dress(e.scene));
+  t.addEventListener('dispose-model', e => e.scene.traverse(o => { if (o.geometry) o.geometry.boundsTree = null; }));
+  t.addEventListener('load-error', e => {
+    if (!google || t !== tiles) return;
+    if (!e.tile) fallback(e.error.message); // 自動で再試行はしない(回数を使わないため)
+    else if (Date.now() - openedAt > SESSION) note('Googleの地図は1回で3時間までです。「場所を変える」から走り直すと、もう1回分を使います。');
+  });
+  if (PHONE) { t.downloadQueue.maxJobs = 6; t.parseQueue.maxJobs = google ? 2 : 1; }
+  scene.add(t.group); world.length = 0; world.push(t.group);
+  if (!google) world.push(terrain.near); else terrain.clear(); // Googleの地図に他の地図を重ねない
+  terrain.group.visible = !google;
+  scene.fog.near = google ? 1500 : 900; scene.fog.far = google ? 9000 : 2600;
+  $('creditG').hidden = !google; $('creditN').hidden = google;
+}
+// 指定した緯度経度(ラジアン)を、画面の世界の原点にする。上 = +Y、北 = +Z
+function setOrigin(lat, lon) {
+  const g = tiles.group;
+  WGS84_ELLIPSOID.getObjectFrame(lat, lon, 0, 0, 0, 0, frame4, OBJECT_FRAME);
+  frame4.invert().decompose(g.position, g.quaternion, g.scale); g.updateMatrixWorld(true);
+  terrain.group.matrix.copy(g.matrixWorld); terrain.group.updateMatrixWorld(true);
+}
+function open(lat, lon, next, play, key) {
+  const heading = drive.heading;
+  drive = newDrive(); drive.heading = heading; car.visible = false;
+  nearArea.on = play; // 最初の画面の背景は、通信量を抑えるため大きな建物だけ
+  openTiles(next, key); setOrigin(lat * DEG, lon * DEG);
+  load = { lat: lat * DEG, lon: lon * DEG, t: 0, quiet: 0, stage: 0, ground: null, play };
+  mode = 'loading';
+  camera.up.set(0, 0, 1); camera.position.set(0, kind === 'google' ? 9500 : 800, 0); camera.lookAt(0, 0, 0);
+  if (play) say(kind === 'google' ? 'Googleの3D地図を読み込んでいます…' : '名古屋の街を読み込んでいます…');
+}
+// Googleの地図が使えない時は、理由を出して名古屋市データ版で走る
+function fallback(reason) {
+  const at = load && [load.lat / DEG, load.lon / DEG], here = at && inCity(at);
+  startNagoya(here ? at : PLACES['名古屋駅'], `${reason}\n${here ? '' : '名古屋駅から、'}名古屋市データ版で走ります。`);
+}
+function startNagoya(at, text) {
+  const photo = $('photo').checked;
+  store.set('boxdrive.loading', photo ? '1' : null);
+  showPanel(false); note(text); open(...at, photo ? 'photo' : 'plain', true);
+}
+// 車の近くの建物がすべて届いたか
+function nearLoaded() {
+  const done = t => {
+    const volume = t.engineData?.boundingVolume;
+    if (!volume) return false;
+    if (!nearArea.intersectsTile(volume, t) || t.internal.loadingState === FAILED) return true;
+    return isLeaf(t) ? tiles.activeTiles.has(t) : t.children.length > 0 && t.children.every(done);
+  };
+  return !!tiles.root && done(tiles.root);
+}
+// Google: 上空から段階的に近づき、地面の高さが分かったら車を置く
+const ALT = [1500, 300, 90];
+function loadGoogle(dt) {
+  const s = tiles.stats, busy = !tiles.root || s.downloading + s.parsing + s.queued > 0;
+  load.t += dt; load.quiet = busy ? 0 : load.quiet + dt;
+  if (load.t > 40 && load.ground === null) return fallback('Googleの地図データが届きませんでした。');
+  if (load.quiet < .5 && !(load.t > 10 && load.ground !== null)) return;
+  const g = groundAt(0, 0, 9400, 12000);
+  if (!g) return;
+  load.ground = g.point.y;
+  if (load.stage < ALT.length) { camera.position.set(0, load.ground + ALT[load.stage++], 0); load.t = load.quiet = 0; }
+  else if (spawn(0, 0)) faceOpen();
+}
+function updateLoading(dt) {
+  if (kind === 'google') return loadGoogle(dt);
+  load.t += dt; load.quiet += dt; // quiet = 前回の確認からの秒数
+  terrain.update(load.lat, load.lon, prepare);
+  const ready = terrain.ready(load.lat, load.lon);
+  if (!ready && load.t > 40) { mode = 'idle'; store.set('boxdrive.loading', null); showPanel(true); return warn('地図データが届きません。通信環境を確認して、もう一度試してください。', $('place')); }
+  // 通信が遅い時は、建物が全部そろう前でも25秒で走り始める
+  if (!ready || load.quiet < .25) return;
+  load.quiet = 0;
+  if (load.t > 25 || nearLoaded()) {
+    if (!spawn(0, 0)) return;
+    faceOpen(); if (load.play) store.set('boxdrive.loading', null);
+    if (!load.play) { mode = 'idle'; car.visible = false; }
+  }
+}
+function faceOpen() { // いちばん見通しのよい方を向く
+  let best = -1;
+  const o = drive.pos.clone().addScaledVector(UP, 1.2);
+  for (let i = 0; i < 36; i++) {
+    const a = i * Math.PI / 18, ahead = cast(o, fwdOf(a), 200)?.distance ?? 200, back = cast(o, fwdOf(a + Math.PI), 12)?.distance ?? 12;
+    if (ahead + back * 8 > best) { best = ahead + back * 8; drive.heading = a; }
+  }
+  car.quaternion.setFromAxisAngle(UP, -drive.heading);
+}
+// 名古屋市データ: 建物の上や中を避けて、空が見える地面のうち近い所。Google: 建物と地面の区別がないので、周囲でいちばん低い面
+function spawn(cx, cz) {
+  let best = null;
+  if (kind === 'google') for (const r of [0, 6, 12]) for (let i = 0; i < (r ? 8 : 1); i++) {
+    const a = i * Math.PI / 4, h = groundAt(cx + r * Math.cos(a), cz + r * Math.sin(a), 9400, 12000);
+    if (h && h.normal.y > .7 && (!best || h.point.y < best.y - 1.5)) best = h.point;
+  } else for (let r = 0; r <= 120 && !best; r += 6) for (let i = 0, n = r ? 12 : 1; i < n && !best; i++) {
+    const a = i / n * Math.PI * 2, x = cx + r * Math.cos(a), z = cz + r * Math.sin(a);
+    const h = [[0, 0], [4, 4], [4, -4], [-4, 4], [-4, -4]].map(([p, q]) => groundAt(x + p, z + q, 2000, 4000));
+    if (h.every(v => v?.ground)) best = h[0].point;
+  }
+  best ??= cast(V(cx, 9400, cz), DOWN, 12000)?.point;
+  if (!best) return false;
+  const heading = drive.heading;
+  drive = newDrive(); drive.heading = heading; drive.pos.copy(best); drive.pos.y += .5;
+  mode = 'drive'; car.visible = true; car.quaternion.setFromAxisAngle(UP, -heading);
+  camera.up.copy(UP); snapCam = true; say('');
+  if (!$('note').hidden) noteTimer = setTimeout(note, 12000);
+  return true;
+}
+
+// ---------- 運転 ----------
+const newDrive = () => ({ pos: V(), heading: 0, speed: 0, vy: 0, steer: 0, up: V(0, 1, 0), grounded: false });
+let drive = newDrive(), mode = 'idle';
+const input = {};
+const fwdOf = h => V(-Math.sin(h), 0, Math.cos(h));
+
+function step(dt) {
+  const d = drive, top = input.boost ? 75 : 40;
+  const gas = (input.up ? 1 : 0) - (input.down ? 1 : 0);
+  if (d.grounded) {
+    if (gas > 0) d.speed += (d.speed < 0 ? 22 : 11 * Math.max(0, 1 - d.speed / top)) * dt * (input.boost ? 1.8 : 1);
+    if (gas < 0) d.speed = Math.max(-10, d.speed - (d.speed > 0 ? 22 : 6) * dt);
+    const drag = (input.brake ? 30 : gas ? 0 : 3) + (d.speed > top ? 8 : 0);
+    d.speed -= Math.sign(d.speed) * Math.min(Math.abs(d.speed), drag * dt);
+  }
+  d.steer += (((input.right ? 1 : 0) - (input.left ? 1 : 0)) - d.steer) * ease(7, dt);
+  // 速いほどハンドルを鈍くする
+  const grip = .55 / (1 + Math.abs(d.speed) / 14);
+  d.heading += d.speed * Math.tan(d.steer * grip) / 2.7 * dt * (d.grounded ? 1 : .3);
+
+  // 進行方向の斜面に沿って壁を調べる
+  let fwd = fwdOf(d.heading), side = V(fwd.z, 0, -fwd.x);
+  const along = fwd.clone().addScaledVector(d.up, -fwd.dot(d.up)).normalize();
+  const sgn = Math.sign(d.speed), move = Math.abs(d.speed) * dt;
+  let travel = along.clone().multiplyScalar(d.speed * dt); travel.y = 0;
+  if (sgn) {
+    const dir = along.clone().multiplyScalar(sgn);
+    for (const s of [-1, 0, 1]) {
+      const o = d.pos.clone().addScaledVector(side, s * HALF_W).addScaledVector(d.up, 1.2);
+      const h = cast(o, dir, HALF_L + move + .1);
+      if (!h || Math.abs(h.normal.y) > .6) continue;
+      const n = V(h.normal.x, 0, h.normal.z).normalize(); if (n.dot(dir) > 0) n.negate();
+      const into = -n.dot(dir); // 1 = 正面衝突
+      if (into > .6) { d.speed *= -.25; travel.set(0, 0, 0); }
+      else {
+        travel.addScaledVector(n, -Math.min(0, travel.dot(n)) + .03); d.speed *= 1 - into * 2 * dt;
+        const t = V(dir.x, 0, dir.z).addScaledVector(n, into).multiplyScalar(sgn);
+        d.heading += Math.sin(Math.atan2(-t.x, t.z) - d.heading) * ease(6, dt);
+      }
+      // 押し込まれていたら壁の外へ戻す
+      if (h.distance < HALF_L) travel.addScaledVector(n, Math.min(.15, HALF_L - h.distance));
+      break;
+    }
+  }
+  d.pos.add(travel);
+
+  // 四隅の地面の高さから、車の高さと傾きを決める
+  fwd = fwdOf(d.heading); side = V(fwd.z, 0, -fwd.x);
+  const hits = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([f, s]) => {
+    const x = d.pos.x + fwd.x * f * 1.35 + side.x * s * .8, z = d.pos.z + fwd.z * f * 1.35 + side.z * s * .8;
+    return groundAt(x, z, d.pos.y + 2, 400)?.point ?? null;
+  });
+  const ok = hits.filter(Boolean);
+  if (!ok.length) {
+    // 地図の精細度が変わって地面の下に入った時は、上の面へ戻す
+    const h = groundAt(d.pos.x, d.pos.z, d.pos.y + 300, 700);
+    if (h) d.pos.y = h.point.y;
+    d.vy = 0; d.grounded = !!h; return;
+  }
+  const y = ok.reduce((a, p) => a + p.y, 0) / ok.length;
+  d.vy -= 9.8 * dt;
+  const next = d.pos.y + d.vy * dt;
+  if (next <= y + (d.grounded && d.speed < 25 ? .25 : .03)) {
+    const before = d.pos.y;
+    d.pos.y += (y - d.pos.y) * (y > d.pos.y ? ease(18, dt) : ease(26, dt));
+    if (d.pos.y < y - .6) d.pos.y = y - .6;
+    d.vy = clamp((d.pos.y - before) / dt, -6, 6); d.grounded = true;
+    if (ok.length === 4) {
+      const a = hits[0].clone().add(hits[1]).sub(hits[2]).sub(hits[3]), b = hits[0].clone().add(hits[2]).sub(hits[1]).sub(hits[3]);
+      const n = a.cross(b).normalize(); if (n.y < 0) n.negate();
+      if (n.y > .5) d.up.lerp(n, ease(9, dt)).normalize();
+    }
+    d.speed -= clamp(along.y, -.5, .5) * 9.8 * dt * .6 * (Math.abs(d.speed) > .5 || gas ? 1 : 0);
+  } else { d.pos.y = next; d.grounded = false; d.up.lerp(UP, ease(1, dt)).normalize(); }
+}
+
+const mBasis = new THREE.Matrix4(), qTarget = new THREE.Quaternion();
+let spin = 0;
+function poseCar(dt) {
+  const d = drive, f = fwdOf(d.heading), x = d.up.clone().cross(f).normalize(), z = x.clone().cross(d.up);
+  qTarget.setFromRotationMatrix(mBasis.makeBasis(x, d.up, z));
+  car.quaternion.slerp(qTarget, ease(25, dt)); car.position.copy(d.pos);
+  spin += d.speed * dt / .42;
+  for (const w of car.wheels) { w.m.rotation.x = spin; if (w.front) w.pivot.rotation.y = -d.steer * .45; }
+}
+
+// ---------- カメラ ----------
+const CAMS = [{ back: 9, up: 3.6 }, { back: 22, up: 11 }, { back: 0, up: 1.75 }];
+let cam = 0, snapCam = true, look = { yaw: 0, pitch: 0, idle: 9 }, camHeading = 0;
+function poseCamera(dt) {
+  const d = drive, c = CAMS[cam];
+  look.idle += dt;
+  if (!dragging && look.idle > 1.5 && Math.abs(d.speed) > 2) { look.yaw *= 1 - ease(3, dt); look.pitch *= 1 - ease(3, dt); }
+  const diff = Math.atan2(Math.sin(d.heading - camHeading), Math.cos(d.heading - camHeading));
+  camHeading = snapCam || !c.back ? d.heading : camHeading + diff * ease(5, dt);
+  const f = fwdOf(camHeading + look.yaw);
+  if (!c.back) {
+    camera.position.copy(d.pos).addScaledVector(d.up, c.up).addScaledVector(fwdOf(d.heading), 2.3);
+    const t = f.multiplyScalar(20); t.y = -look.pitch * 20;
+    const slope = fwdOf(d.heading); t.y += -slope.dot(d.up) * 20;
+    camera.lookAt(t.add(camera.position));
+  } else {
+    const head = d.pos.clone().addScaledVector(UP, 1.9);
+    const r = Math.hypot(c.back, c.up), p = clamp(Math.atan2(c.up, c.back) + look.pitch, .03, 1.45);
+    const dir = f.multiplyScalar(-Math.cos(p)); dir.y = Math.sin(p);
+    // 建物の中にカメラを入れない。すぐ後ろが壁なら、見下ろす角度へ上げる
+    let dist = 0, back = null;
+    for (const q of [p, p + .45, p + .9]) {
+      const e = dir.clone().multiplyScalar(Math.cos(q) / Math.cos(p)); e.y = Math.sin(q);
+      const free = Math.min(r, (cast(head, e, r + .6)?.distance ?? 1e9) - .6);
+      if (free > dist) { dist = free; back = e; }
+      if (dist > r * .6) break;
+    }
+    const want = head.clone().addScaledVector(back ?? dir, Math.max(1.5, dist));
+    if (snapCam) camera.position.copy(want); else camera.position.lerp(want, ease(14, dt));
+    camera.lookAt(head);
+  }
+  snapCam = false;
+}
+
+// 遠くへ行くと地球の丸みと数値誤差が出るので、車の位置に原点を置き直す
+const carto = {};
+function locate() {
+  const p = drive.pos.clone().applyMatrix4(tiles.group.matrixWorldInverse);
+  return tiles.ellipsoid.getPositionToCartographic(p, carto);
+}
+function rebase() {
+  if (Math.hypot(drive.pos.x, drive.pos.z) < 2000) return;
+  const { lat, lon, height } = locate();
+  setOrigin(lat, lon);
+  const shift = V(0, height, 0).sub(drive.pos);
+  drive.pos.add(shift); camera.position.add(shift);
+}
+
+// ---------- 画面 ----------
+const PLACES = { '名古屋駅': [35.17085, 136.88375], '栄': [35.17005, 136.90850], '名古屋城': [35.18180, 136.89990], '大須': [35.15925, 136.90330], '熱田神宮': [35.12550, 136.90610], '名古屋港': [35.09850, 136.88280], 'バンテリンドーム': [35.18450, 136.94640], '東山公園': [35.15780, 136.97270], '東京 渋谷': [35.65952, 139.70056], '大阪 道頓堀': [34.66925, 135.50125] };
+for (const [n, p] of Object.entries(PLACES)) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = n;
+  b.onclick = () => { $('place').value = p.join(', '); }; $('places').append(b);
+}
+$('place').value = PLACES['名古屋駅'].join(', ');
+$('key').value = store.get('boxdrive.key') || '';
+const mapChoice = () => $('mapG').checked ? 'google' : 'nagoya';
+function showChoice() {
+  const google = mapChoice() === 'google', u = usage.now();
+  $('optG').hidden = !google; $('optN').hidden = google;
+  $('used').textContent = `この端末で今日 ${u.day} / ${usage.DAY} 回、今月 ${u.month} / ${usage.MONTH} 回`;
+  for (const b of $('places').children) b.hidden = !google && !inCity(PLACES[b.textContent]);
+}
+$(store.get('boxdrive.map') === 'nagoya' ? 'mapN' : 'mapG').checked = true;
+$('mapG').onchange = $('mapN').onchange = showChoice;
+// 前回、写真つきの読み込み中に落ちていたら、写真なしに戻す
+if (store.get('boxdrive.loading')) {
+  store.set('boxdrive.loading', null); store.set('boxdrive.photo', '0');
+  $('err').textContent = '前回は読み込みの途中で止まったため、建物の写真をオフにしました。'; $('err').hidden = false;
+}
+const saved = store.get('boxdrive.photo');
+$('photo').checked = saved ? saved === '1' : !PHONE;
+
+function parsePlace(s) {
+  const n = '(-?\\d+(?:\\.\\d+)?)';
+  const m = s.match(new RegExp(`!3d${n}!4d${n}`)) || s.match(new RegExp(`@${n},${n}`)) || s.match(new RegExp(`[?&](?:q|ll|query)=${n}(?:,|%2C)\\s*${n}`)) || s.match(new RegExp(`^\\s*${n}\\s*[,、\\s]\\s*${n}\\s*$`));
+  if (!m) return null;
+  const lat = +m[1], lon = +m[2];
+  return [lat, lon];
+}
+const inCity = ([lat, lon]) => Object.values(WARDS).some(({ region: r }) => lon * DEG > r[0] && lat * DEG > r[1] && lon * DEG < r[2] && lat * DEG < r[3]);
+function say(t) { $('msg').textContent = t; $('msg').hidden = !t; }
+let noteTimer = 0;
+function note(t) { clearTimeout(noteTimer); $('noteText').textContent = t || ''; $('note').hidden = !t; }
+$('noteClose').onclick = () => note();
+function showPanel(on) {
+  if (on) { showChoice(); note(); }
+  $('panel').hidden = !on;
+  for (const id of ['hud', 'keys', 'bar', 'pad']) $(id).hidden = on;
+  for (const k in input) input[k] = false;
+  if (on) say(''); else document.activeElement?.blur();
+}
+const warn = (t, el) => { $('err').textContent = t; $('err').hidden = false; el.focus(); };
+$('panel').onsubmit = e => {
+  e.preventDefault(); $('err').hidden = true;
+  const p = parsePlace($('place').value), google = mapChoice() === 'google', key = $('key').value.trim();
+  if (!p || Math.abs(p[0]) > 85 || Math.abs(p[1]) > 180) return warn('スタート地点は「35.1709, 136.8838」の形か、座標入りの Google Maps のURLで入力してください。短縮URLは使えません。', $('place'));
+  if (!google && !inCity(p)) return warn('名古屋市の外です。市内の地点を入力してください。', $('place'));
+  store.set('boxdrive.map', mapChoice()); store.set('boxdrive.photo', $('photo').checked ? '1' : '0');
+  if (!google) return startNagoya(p, '');
+  store.set('boxdrive.key', $('save').checked && key ? key : null);
+  load = { lat: p[0] * DEG, lon: p[1] * DEG };
+  if (!key) return fallback('Google Maps の APIキーが未設定です。');
+  if (!reusable('google')) {
+    const stop = usage.blocked(); if (stop) return fallback(stop);
+    usage.add(); // 送る前に数える
+  }
+  showPanel(false); open(...p, 'google', true, key);
+};
+$('bPlace').onclick = () => showPanel(true);
+const reset = () => { if (mode === 'drive') spawn(drive.pos.x, drive.pos.z); };
+const nextCam = () => { cam = (cam + 1) % CAMS.length; snapCam = true; };
+$('bReset').onclick = e => { reset(); e.target.blur(); }; $('bCam').onclick = e => { nextCam(); e.target.blur(); };
+
+const KEYS = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', Space: 'brake', ShiftLeft: 'boost', ShiftRight: 'boost' };
+addEventListener('keydown', e => {
+  if (!$('panel').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (KEYS[e.code]) { input[KEYS[e.code]] = true; e.preventDefault(); }
+  else if (!e.repeat && e.code === 'KeyR') reset(); else if (!e.repeat && e.code === 'KeyC') nextCam();
+});
+addEventListener('keyup', e => { if (KEYS[e.code]) input[KEYS[e.code]] = false; });
+addEventListener('blur', () => { for (const k in input) input[k] = false; });
+for (const b of document.querySelectorAll('#pad button')) {
+  b.onpointerdown = e => { b.setPointerCapture(e.pointerId); input[b.dataset.k] = true; };
+  b.onpointerup = b.onpointercancel = () => { input[b.dataset.k] = false; };
+  b.oncontextmenu = e => e.preventDefault();
+}
+let dragging = false;
+const cv = renderer.domElement;
+let px = 0, py = 0;
+cv.onpointerdown = e => { dragging = true; px = e.clientX; py = e.clientY; cv.setPointerCapture(e.pointerId); };
+cv.onpointermove = e => { if (dragging) { look.yaw += (e.clientX - px) * .005; look.pitch = clamp(look.pitch + (e.clientY - py) * .004, -.5, 1.2); look.idle = 0; px = e.clientX; py = e.clientY; } };
+cv.onpointerup = cv.onpointercancel = () => { dragging = false; };
+
+let hudT = 0;
+function hud(dt) {
+  if ((hudT += dt) < .15) return; hudT = 0;
+  $('speed').textContent = Math.round(Math.abs(drive.speed) * 3.6);
+  if (mode === 'drive') { const { lat, lon } = locate(); $('pos').textContent = `${(lat / DEG).toFixed(5)}, ${(lon / DEG).toFixed(5)}`; }
+  if (kind === 'google') $('attr').textContent = tiles.getAttributions([]).filter(a => a.type === 'string').map(a => a.value).join('; ');
+}
+
+const STEP = 1 / 60;
+let last = performance.now(), acc = 0, orbit = 0;
+function frame(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  if (mode === 'loading') updateLoading(dt);
+  if (mode === 'drive') {
+    if ($('panel').hidden) { acc += dt; while (acc >= STEP) { step(STEP); acc -= STEP; } }
+    rebase(); poseCar(dt); poseCamera(dt);
+    if (kind !== 'google') { const { lat, lon } = locate(); terrain.update(lat, lon, prepare); }
+  } else if (mode === 'idle') {
+    orbit += dt * .03; camera.up.copy(UP);
+    camera.position.set(Math.sin(orbit) * 420, drive.pos.y + 260, Math.cos(orbit) * 420); camera.lookAt(0, drive.pos.y + 40, 0);
+  }
+  camera.updateMatrixWorld();
+  for (const a of [nearArea, farArea]) a.sphere.center.copy(mode === 'drive' ? drive.pos : V(0, 60, 0)).applyMatrix4(tiles.group.matrixWorldInverse);
+  tiles.update();
+  hud(dt);
+  renderer.render(scene, camera);
+}
+addEventListener('resize', resize); resize(); showChoice();
+open(...PLACES['名古屋駅'], $('photo').checked ? 'photo' : 'plain', false); renderer.setAnimationLoop(frame);
+/*TEST*/
